@@ -8,7 +8,6 @@
 #include "baspacho/baspacho/EliminationTree.h"
 #include <algorithm>
 #include <queue>
-#include <random>
 #include <tuple>
 #include <unordered_map>
 #include "baspacho/baspacho/ComputationModel.h"
@@ -24,7 +23,8 @@ EliminationTree::EliminationTree(const vector<int64_t>& paramSize, const SparseS
                                  const ComputationModel* compMod)
     : paramSize(paramSize),
       ss(ss),
-      compMod(compMod ? *compMod : ComputationModel::model_OpenBlas_i7_1185g7_nonneg) {
+      compMod(compMod ? *compMod : ComputationModel::model_OpenBlas_i7_1185g7),
+      optCompMod(compMod ? *compMod : ComputationModel::model_OpenBlas_i7_1185g7_nonneg) {
   BASPACHO_CHECK_EQ(paramSize.size(), ss.ptrs.size() - 1);
 }
 
@@ -671,33 +671,21 @@ vector<int64_t> EliminationTree::partitionFast(bool fundamental, double fundamen
 // must be splittable). Insensitive between 32 and 128 in the experiments
 static constexpr double kFundamentalCap = 32;
 
-void EliminationTree::computeMergesOptimized(MergeMode mode) {
+void EliminationTree::computeMergesOptimized() {
   int64_t ord = ss.order();
-  bool deep = mode == MergeDeep;  // (span-level nodes)
+  // a model with negative coefficients predicts negative or decreasing times for some (large)
+  // operations, which the optimization would exploit (eg. merging everything into a dense lump)
+  BASPACHO_CHECK(optCompMod.isNonNegative());
 
-  // starting partitions (span level); the nodes of the optimization are the intersection of the
-  // partitions (connected subtrees: their intersections are connected), single spans for deep
+  // starting partitions (span level): the (capped) fundamental and the relaxed supernodes. The
+  // nodes of the optimization are their intersections (connected subtrees: their intersections
+  // are connected)
   vector<vector<int64_t>> starts;
-  if (deep && !fastSymbolic) {
-    nodeSize = paramSize;
-    computeMerges();  // (uses the structure of buildTree, first)
-    starts.push_back(currentPartition(*this));
-    nodeSize = paramSize;
-  }
-  starts.push_back(partitionFast(true, deep ? 1e30 : kFundamentalCap));
+  starts.push_back(partitionFast(true, kFundamentalCap));
   starts.push_back(partitionFast(false, 0));
-  if (deep) {
-    starts.push_back(partitionFast(true, kFundamentalCap));
-  }
   vector<int64_t> coarseOf(ord);
   int64_t numCoarse = 0;
-  if (deep) {
-    vector<int64_t> spans(ord);
-    for (int64_t s = 0; s < ord; s++) spans[s] = s;
-    starts.push_back(spans);
-    coarseOf = spans;
-    numCoarse = ord;
-  } else {
+  {
     // label = (fundamental root, relaxed root); ids increasing with the top span of the group
     const auto& fund = starts[0];
     const auto& relax = starts[1];
@@ -721,10 +709,6 @@ void EliminationTree::computeMergesOptimized(MergeMode mode) {
 
   OptInput in =
       buildOptInput(ss, paramSize, parent, coarseOf, numCoarse, forbidMerge, isSparseElim);
-  auto newOpt = [&]() {
-    return MergeOptimizer(compMod, in.parent, in.size, in.rows, in.canMerge, in.sparse,
-                          in.colBoards);
-  };
   // merges of a (span-level) partition of which the nodes are a refinement
   auto replay = [&](MergeOptimizer& o, const vector<int64_t>& spanPart) {
     for (int64_t a = numCoarse - 1; a >= 0; a--) {
@@ -740,7 +724,7 @@ void EliminationTree::computeMergesOptimized(MergeMode mode) {
   double bestCost = 0;
   bool first = true;
   for (auto& st : starts) {
-    MergeOptimizer o = newOpt();
+    MergeOptimizer o(optCompMod, in.parent, in.size, in.rows, in.canMerge, in.sparse, in.colBoards);
     replay(o, st);
     o.steepest();
     if (first || o.total < bestCost) {
@@ -750,30 +734,6 @@ void EliminationTree::computeMergesOptimized(MergeMode mode) {
     }
   }
   starts.clear();
-
-  // iterated local search: dissolve a random fraction of the merged lumps, re-merge with a
-  // randomized steepest descent then a plain one, keep if better (about 1% better in the
-  // experiments, ie. the steepest descent from the best start is close to a local optimum)
-  std::mt19937_64 gen(17);
-  std::uniform_real_distribution<double> unif(0.0, 1.0);
-  for (int it = 0; deep && it < deepIterations; it++) {
-    vector<bool> dissolve(numCoarse, false);
-    for (int64_t a = 0; a < numCoarse; a++) {
-      if (best[a] == a) dissolve[a] = unif(gen) < 0.2;
-    }
-    MergeOptimizer trial = newOpt();
-    for (int64_t k = numCoarse - 1; k >= 0; k--) {
-      if (best[k] != k && !dissolve[best[k]]) {
-        trial.applyMerge(k, trial.root(in.parent[k]));
-      }
-    }
-    trial.steepest(0.5, it + 1);
-    trial.steepest();
-    if (trial.total < bestCost) {
-      bestCost = trial.total;
-      for (int64_t a = 0; a < numCoarse; a++) best[a] = trial.root(a);
-    }
-  }
   optimizedCost = bestCost;
 
   // back to spans: every span merged into the top span of its final lump
@@ -835,7 +795,7 @@ void EliminationTree::processTree(bool detectSparseElimRanges, const vector<int6
       BASPACHO_CHECK(!fastSymbolic);  // needs buildTree
       computeMerges();
     } else {
-      computeMergesOptimized(mode);
+      computeMergesOptimized();
     }
     collapseMergePointers();
   }

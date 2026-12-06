@@ -56,18 +56,24 @@ original `model_Cuda117_2080Ti` makes a 512³ gemm run at 31 TFlop/s, and the an
 consequently builds huge supernodes. Polynomials fitted with unconstrained least squares on a
 limited range of sizes have such regions.
 
+`ComputationModel::isNonNegative()` checks this. Fast refuses a model with negative
+coefficients, and Auto falls back to Exact with it.
+
 Pre-built models (`ComputationModel.cpp`):
 
-* `model_OpenBlas_i7_1185g7_nonneg`, the CPU default: the original i7 model refitted with
-  non-negative coefficients;
-* `model_Cuda117_2080Ti_bounded`, the CUDA default: the original CUDA model with its negative
-  coefficients zeroed and the flop terms set to assumed FP64 rates. This is an assumption, not a
-  fit, so refit it on real hardware;
+* `model_OpenBlas_i7_1185g7` and `model_Cuda117_2080Ti`, the original fits (with negative
+  coefficients). Exact uses them by default on the CPU and CUDA backends, as before Fast was
+  introduced;
+* `model_OpenBlas_i7_1185g7_nonneg`, used by Fast on the CPU backends: the original i7 model
+  refitted with non-negative coefficients;
+* `model_Cuda117_2080Ti_bounded`, used by Fast on CUDA (only when requested, see below): the
+  original CUDA model with its negative coefficients zeroed and the flop terms set to assumed FP64
+  rates. This is an assumption, not a fit, so refit it on real hardware;
 * `model_Metal_CI_paravirtual`, the Metal default: fitted by `MetalComputationModelTest` on the
-  paravirtualized GPU of the GitHub macOS runners;
-* `model_OpenBlas_i7_1185g7` and `model_Cuda117_2080Ti`, the original fits, kept for reference.
+  paravirtualized GPU of the GitHub macOS runners.
 
-The model is selected with `Settings::computationModel`; when unset, the backend's default is used.
+The model is selected with `Settings::computationModel`; when unset, the default of the backend
+and analysis is used.
 
 ## 3. Fitting a model to a machine
 
@@ -81,7 +87,7 @@ model is only valid on the machine it was fitted on.
        -collect samples.txt
    ```
    Repeat on problems representative of your workload, and with each analysis (`-analysis
-   fast|exact|deep`), so that the samples cover the operation shapes the analysis will produce.
+   fast|exact`), so that the samples cover the operation shapes the analysis will produce.
    `bench -Z` also writes samples (`stats_<config>.txt`). Each line of the file is one operation:
    `potrf n t`, `trsm n k t`, `syge m n k t` or `asmbl br bc m M t`. The `m` and `M` of an
    `asmbl` line come from the `syge` of the same board. On Metal, the operations are timed by
@@ -123,6 +129,10 @@ All the analyses start from the same elimination tree of the (AMD-ordered) param
 column counts give the number of rows, in blocks and in scalars, of each column of the factor.
 They are computed in `O(nnz(A) α)` (Gilbert–Ng–Peyton), without building the factor's structure.
 
+`Settings::analysis` selects one of the analyses below. The default, `AnalysisAuto`, is Fast on
+the CPU backends, and Exact on the GPU backends (Fast has not been validated on GPU hardware) or
+when the given model has negative coefficients.
+
 ### Relaxed (`AnalysisRelaxed`)
 Relaxed amalgamation in the style of CHOLMOD, with larger sizes. A child is merged into its parent
 if:
@@ -134,7 +144,7 @@ if:
 
 It does not use the model, and it is the fastest analysis.
 
-### Fast (`AnalysisFast`, `AnalysisAuto`)
+### Fast (`AnalysisFast`, `AnalysisAuto` on CPU)
 The merges minimize the factorization time estimated by the model, using the exact cost of
 section 1 (`MergeOptimizer`):
 
@@ -159,20 +169,7 @@ section 1 (`MergeOptimizer`):
 The descent only merges, and merges show synergy: a chain of merges can pay off when no single
 step of it does. That is why the starting points matter.
 
-### Deep (`AnalysisDeep`)
-This is the same optimization, but on single spans and from more starting points:
-* the merges of Exact;
-* the fundamental supernodes, both uncapped and capped;
-* the relaxed supernodes;
-* no merges.
-
-Because one starting point is Exact's result, Deep is never worse than Exact according to the
-model. `Settings::deepSearchIterations` adds rounds of iterated local search: dissolve 20% of the
-lumps at random, re-merge with a randomized descent, and keep the result if it is better. Deep
-needs the structure of the factor at the level of single spans, so it is several times slower
-than Exact and uses more memory.
-
-### Exact (`AnalysisExact`)
+### Exact (`AnalysisExact`, `AnalysisAuto` on GPU)
 The previous analysis. It computes the structure of the factor and merges greedily, in the order
 of increasing fill, when the merge decreases its own estimate. That estimate is not the cost of
 section 1:
@@ -186,23 +183,26 @@ procedure is no better: it then refuses the steps of the merge chains and under-
 
 ## 5. How well this works
 
-The figures below are for a suite of 39–40 problems: BAL bundle adjustment, SE-Sync pose graphs,
-SuiteSparse FEM matrices, and synthetic 2D/3D grids, kNN meshes, SLAM, power-law, banded and
-random graphs.
+The figures below are for a suite of BAL bundle adjustment, SE-Sync pose graph, SuiteSparse FEM
+problems, and synthetic 2D/3D grids, kNN meshes, SLAM, power-law, banded and random graphs.
 
-According to the models, relative to Exact (geometric means):
+**Measured on a CPU** (a 4-core VPS, single thread, 37 problems), with a model fitted on that
+machine for Fast. Geometric means relative to Exact, with the range over the problems:
 
-| model | Fast, modelled factor time | Fast, analysis time | Deep, modelled factor time | Deep, analysis time |
-|---|---|---|---|---|
-| CPU default | 0.87 | 0.8 | 0.87 | 4 |
-| CPU fitted on the test machine | 0.96 | 0.8 | 0.96 | 4 |
-| CUDA bounded | 0.97 | | 0.97 | |
-| Metal CI fit | 0.88 | | 0.88 | |
+| | Relaxed | Exact | Fast |
+|---|---|---|---|
+| analysis time | 0.45 | 1 | 0.85 |
+| factorization time | 0.95 [0.67, 1.78] | 1 | 1.00 [0.69, 1.22] |
+| factorization time estimated by the model | 1.12 | 1 | 0.96 |
 
-Fast and Deep find the same partitions within 0.6%.
+Relaxed is the fastest analysis and its factorizations are as fast on average, but it has bad
+cases on large bundle adjustment problems (1.78x on a BAL problem with 961 cameras), and it
+needs more memory on some.
 
-**Measured on a CPU** (a 4-core VPS, single thread), with a model fitted on that machine, the real
-factorization times of Fast, Deep and Exact are the same within noise (±5%).
+**According to the models**, Fast's factorization takes 0.87x Exact's time with the default CPU
+model, 0.96x with the model fitted on the test machine, 0.97x with the CUDA bounded model and
+0.88x with the Metal CI model (geometric means over 38 problems). But on the CPU the real times
+are the same within noise:
 
 * The model's error on a whole partition is ±10–25%, and it depends on the shapes of the
   operations the partition uses. For example, thin syrk/gemm and large assemblies are
@@ -212,4 +212,10 @@ factorization times of Fast, Deep and Exact are the same within noise (±5%).
 
 Model-driven merges therefore pay off only as far as the model is accurate on the machine.
 Collect samples from the partitions the analysis produces, refit, and check the
-estimate/measured ratio as in section 3.
+estimate/measured ratio as in section 3. On the GPU backends, where the operations have a larger
+fixed cost, the potential gain is larger, but nothing has been measured on GPU hardware yet:
+that is why Auto keeps Exact there.
+
+A more thorough optimization of the merges (on single parameters, from more starting points,
+with iterated local search) was tried and found partitions within 0.6% of Fast's according to
+the model, at 4x the analysis time of Exact: the search is not the limiting factor.

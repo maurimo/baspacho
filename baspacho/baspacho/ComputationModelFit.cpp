@@ -44,10 +44,13 @@ void ComputationModelSamples::save(const string& path, bool append) const {
   if (!f) {
     throw runtime_error("cannot write " + path);
   }
-  for (auto& s : potrf) fprintf(f, "potrf %g %.9g\n", s[0], s[1]);
-  for (auto& s : trsm) fprintf(f, "trsm %g %g %.9g\n", s[0], s[1], s[2]);
-  for (auto& s : syge) fprintf(f, "syge %g %g %g %.9g\n", s[0], s[1], s[2], s[3]);
-  for (auto& s : asmbl) fprintf(f, "asmbl %g %g %g %g %.9g\n", s[0], s[1], s[2], s[3], s[4]);
+  // (sizes are integers, %.15g keeps them exact)
+  for (auto& s : potrf) fprintf(f, "potrf %.15g %.9g\n", s[0], s[1]);
+  for (auto& s : trsm) fprintf(f, "trsm %.15g %.15g %.9g\n", s[0], s[1], s[2]);
+  for (auto& s : syge) fprintf(f, "syge %.15g %.15g %.15g %.9g\n", s[0], s[1], s[2], s[3]);
+  for (auto& s : asmbl) {
+    fprintf(f, "asmbl %.15g %.15g %.15g %.15g %.9g\n", s[0], s[1], s[2], s[3], s[4]);
+  }
   fclose(f);
 }
 

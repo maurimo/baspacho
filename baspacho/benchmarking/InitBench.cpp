@@ -445,9 +445,8 @@ struct Opts {
   bool createOnly = false;
   vector<string> models;  // -model: estimate the factor time with computation models
   vector<string> modes = {"exact", "fast"};  // -modes: analyses compared by -model
-  int deepIters = 0;                         // -deepIters: Settings::deepSearchIterations
   string cm;        // -cm: computation model of the analysis in factor runs
-  string analysis;  // -analysis exact|fast|deep (default: auto)
+  string analysis;  // -analysis exact|fast|relaxed (default: auto)
   string collect;   // -collect file: append the timings of the factor operations
 };
 
@@ -507,10 +506,9 @@ static const ComputationModel* namedModel(const string& name) {
 static AnalysisMode analysisMode(const string& a) {
   if (a == "exact") return AnalysisExact;
   if (a == "fast") return AnalysisFast;
-  if (a == "deep") return AnalysisDeep;
   if (a == "relaxed") return AnalysisRelaxed;
   if (a == "auto" || a.empty()) return AnalysisAuto;
-  throw runtime_error("unknown analysis " + a + " (auto, fast, exact, deep)");
+  throw runtime_error("unknown analysis " + a + " (auto, fast, exact, relaxed)");
 }
 
 static void runModels(const Problem& p, const Opts& o) {
@@ -524,7 +522,10 @@ static void runModels(const Problem& p, const Opts& o) {
       settings.findSparseEliminationRanges = o.autoElim;
       settings.computationModel = model;
       settings.analysis = analysisMode(mode);
-      settings.deepSearchIterations = o.deepIters;
+      if (settings.analysis == AnalysisFast && !model->isNonNegative()) {
+        printf(" %s: n/a (model with negative coefficients) |", mode.c_str());
+        continue;
+      }
       vector<int64_t> elimRanges;
       if (o.givenElim && p.numElim > 0) elimRanges = {0, p.numElim};
       double tCreate = 1e30;
@@ -570,7 +571,6 @@ static bool runBackend(const Problem& p, const Opts& o, BackendType backend, con
   settings.findSparseEliminationRanges = o.autoElim;
   if (!o.cm.empty()) settings.computationModel = namedModel(o.cm);
   settings.analysis = analysisMode(o.analysis);
-  settings.deepSearchIterations = o.deepIters;
   vector<int64_t> elimRanges;
   if (o.givenElim && p.numElim > 0) elimRanges = {0, p.numElim};
 
@@ -692,9 +692,8 @@ static void help() {
        << "  -model list   only analysis, factor time estimated by the computation models in the\n"
        << "                comma separated list (cpu, cuda, metal, file:path), exact and fast\n"
        << "  -cm name      computation model of the analysis in factor runs (and its estimate)\n"
-       << "  -analysis a   fast, exact or deep (default auto)\n"
+       << "  -analysis a   fast, exact or relaxed (default auto)\n"
        << "  -modes list   analyses compared by -model (default exact,fast)\n"
-       << "  -deepIters n  rounds of local search of the deep analysis\n"
        << "  -collect f    append the timings of the factor operations to f (input of FitModel)\n"
        << "  -maxbs n      max detected block size for -mtx (default 16)\n";
 }
@@ -722,9 +721,7 @@ static int run(int argc, char* argv[]) {
       string m;
       o.modes.clear();
       while (getline(ms, m, ',')) o.modes.push_back(m);
-    } else if (a == "-deepIters")
-      o.deepIters = stoi(next());
-    else if (a == "-cm")
+    } else if (a == "-cm")
       o.cm = next();
     else if (a == "-analysis")
       o.analysis = next();

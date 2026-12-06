@@ -116,10 +116,19 @@ struct ComputationModel {
     return {p[0] + br * p[1], p[2] + br * p[3]};
   }
 
-  // pre-built model collection
+  // all the coefficients are >= 0: every estimate is positive and increasing in each size, as
+  // the optimization of the merges (AnalysisFast) requires (see doc/analysis.md)
+  bool isNonNegative() const {
+    return (potrfParams.array() >= 0).all() && (trsmParams.array() >= 0).all() &&
+           (sygeParams.array() >= 0).all() && (asmblParams.array() >= 0).all() &&
+           asmblElemParam >= 0;
+  }
+
+  // pre-built model collection: the original fits (used by AnalysisExact on the CPU and CUDA
+  // backends, as before AnalysisFast was introduced)
   static const ComputationModel model_OpenBlas_i7_1185g7;
   static const ComputationModel model_Cuda117_2080Ti;
-  // sanitized versions of the above (see ComputationModel.cpp), used by default
+  // non-negative versions of the above (see ComputationModel.cpp), used by AnalysisFast
   static const ComputationModel model_OpenBlas_i7_1185g7_nonneg;
   static const ComputationModel model_Cuda117_2080Ti_bounded;
   static const ComputationModel model_Metal_CI_paravirtual;

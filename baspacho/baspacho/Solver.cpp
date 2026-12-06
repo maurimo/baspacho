@@ -826,6 +826,7 @@ SolverPtr createSolver(const Settings& settings, const std::vector<int64_t>& par
 
   // create a factor where either no fill is added, either limited for given elims
   if (settings.addFillPolicy == AddFillNone || settings.addFillPolicy == AddFillForGivenElims) {
+    BASPACHO_CHECK(settings.bottomPermutation.empty());  // (no reordering with these policies)
     vector<int64_t> spanStart;
     spanStart.reserve(paramSize.size() + 1);
     spanStart.insert(spanStart.end(), paramSize.begin(), paramSize.end());
@@ -887,28 +888,43 @@ SolverPtr createSolver(const Settings& settings, const std::vector<int64_t>& par
 
   timer.mark("permuteBR");
 
-  // auto select computation model (for node merge heuristic), if not provided
+  // the analysis: Auto is Fast on the CPU backends, Exact (the previous analysis) on the GPU
+  // backends, whose model is not validated on hardware, and with a given model that Fast cannot
+  // use (negative coefficients, as the original fits)
   BackendType backend = settings.backend == BackendAuto ? detectBestBackend() : settings.backend;
-  const ComputationModel* compModel =
-      settings.computationModel ? settings.computationModel
-      : backend == BackendCuda  ? &ComputationModel::model_Cuda117_2080Ti_bounded
-      : backend == BackendMetal ? &ComputationModel::model_Metal_CI_paravirtual
-                                : &ComputationModel::model_OpenBlas_i7_1185g7_nonneg;
+  bool gpu = backend == BackendCuda || backend == BackendMetal;
+  AnalysisMode analysis = settings.analysis;
+  if (analysis == AnalysisAuto) {
+    bool modelOk = !settings.computationModel || settings.computationModel->isNonNegative();
+    analysis = !gpu && modelOk ? AnalysisFast : AnalysisExact;
+  }
+
+  // computation model of the backend, if not provided: Exact uses the original fits as before
+  // (model_Metal_CI_paravirtual on Metal), Fast needs non-negative coefficients
+  const ComputationModel* compModel = settings.computationModel;
+  if (!compModel) {
+    bool fast = analysis == AnalysisFast;
+    compModel = backend == BackendMetal ? &ComputationModel::model_Metal_CI_paravirtual
+                : backend == BackendCuda
+                    ? (fast ? &ComputationModel::model_Cuda117_2080Ti_bounded
+                            : &ComputationModel::model_Cuda117_2080Ti)
+                    : (fast ? &ComputationModel::model_OpenBlas_i7_1185g7_nonneg
+                            : &ComputationModel::model_OpenBlas_i7_1185g7);
+  }
 
   // compute as ordinary elimination tree on br-corner
   EliminationTree et(sortedBottomParamSize, sortedSsBottom, compModel);
   timer.mark("etInit");
-  if (settings.analysis == AnalysisFast || settings.analysis == AnalysisAuto) {
+  if (analysis == AnalysisFast) {
     et.buildTreeFast();
     et.mergeMode = EliminationTree::MergeOptimized;
-  } else if (settings.analysis == AnalysisRelaxed) {
+  } else if (analysis == AnalysisRelaxed) {
     et.buildTreeFast();
     et.mergeMode = EliminationTree::MergeRelaxed;
   } else {
+    BASPACHO_CHECK_EQ(analysis, AnalysisExact);
     et.buildTree();  // (the structure of L, needed by the previous analysis)
-    et.mergeMode = settings.analysis == AnalysisDeep ? EliminationTree::MergeDeep
-                                                     : EliminationTree::MergeGreedy;
-    et.deepIterations = settings.deepSearchIterations;
+    et.mergeMode = EliminationTree::MergeGreedy;
   }
   timer.mark("etBuild");
   et.processTree(settings.findSparseEliminationRanges, noCrossPoints,

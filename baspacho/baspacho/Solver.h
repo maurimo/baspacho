@@ -224,50 +224,47 @@ enum AddFillPolicy {
 // forward def, represent the computation model to tune for
 struct ComputationModel;
 
-/**
- * Settings for `createSolver` function below (symbolic analysis of a sparse block matrix).
- */
 // symbolic analysis, see Settings::analysis
 enum AnalysisMode {
-  AnalysisAuto,     // currently the same as AnalysisFast
+  AnalysisAuto,     // Fast on the CPU backends, Exact on the GPU backends
   AnalysisFast,     // column counts, small supernodes, merges optimized with the computation model
   AnalysisExact,    // (previous analysis) full structure of the factor, greedy merges
-  AnalysisDeep,     // slower, optimizing the merges from several starting points
   AnalysisRelaxed,  // column counts and relaxed amalgamation only (no computation model)
 };
 
+/**
+ * Settings for `createSolver` function below (symbolic analysis of a sparse block matrix).
+ */
 struct Settings {
   bool findSparseEliminationRanges = true;
   int numThreads = 16;
   BackendType backend = BackendFast;
   AddFillPolicy addFillPolicy = AddFillComplete;
   const ComputationModel* computationModel = nullptr;
-  // Symbolic analysis: how the parameters are merged into supernodes (lumps), choosing the merges
-  // that minimize the time of the factorization estimated by `computationModel`, with the exact
-  // cost of the operations issued by `factor` (which depends on the merges of the rows too).
+  // Symbolic analysis: how the parameters are merged into supernodes (lumps), see
+  // doc/analysis.md.
   // * Fast: the elimination tree and the column counts of the factor (O(nnz(A))) give the
-  //   fundamental supernodes (capped in size, a large dense supernode is often better split) and
-  //   the relaxed supernodes (bounded fraction of explicit zeros); from each, merges are made by
-  //   steepest descent on the estimated time, and the better result is kept.
-  // * Exact: the previous analysis, merging greedily on an estimate of the merge's effect on
-  //   the two nodes only (it misses most of the operations saved, and adds a fake one per node).
-  // * Deep: as Fast, but on the structure of single parameters, from more starting points
-  //   (including Exact's result, so it is never worse according to the model), followed by
-  //   `deepSearchIterations` rounds of iterated local search. 3-10x slower than Fast.
-  // According to the computation models (39 problems), the factorization is 3-13% faster with
-  // Fast than with Exact, Deep about as Fast; Fast takes 0.4-0.55x the time of Exact. But measured
-  // on a CPU with a model fitted on it, the real factorization times of Fast, Deep and Exact are
-  // the same within noise (+-5%): the per-partition errors of the polynomial models (10-25%,
-  // depending on the shapes of the operations) exceed the gains, see the research notes.
+  //   fundamental supernodes (capped in size) and the relaxed supernodes; from each, merges are
+  //   made by steepest descent on the factorization time estimated by `computationModel` (with
+  //   the exact cost of the operations issued by `factor`), and the better result is kept. The
+  //   model must have non-negative coefficients (ComputationModel::isNonNegative).
+  // * Exact: the previous analysis, which computes the structure of the factor and merges
+  //   greedily on an estimate of the merge's effect on the two nodes.
+  // * Relaxed: as Fast without the model, merging by the fraction of explicit zeros only.
+  // * Auto: Fast on the CPU backends; Exact on the GPU backends (Fast is not validated on GPU
+  //   hardware) and when `computationModel` has negative coefficients (as the original fits).
+  // Measured on a CPU (single thread, 37 problems, geometric means relative to Exact), the
+  // analysis takes 0.85x (Fast) and 0.45x (Relaxed) the time, and the factorization 1.00x (Fast,
+  // range 0.69-1.22) and 0.95x (Relaxed, range 0.67-1.78). The model-driven merges pay off only
+  // as far as the model is accurate on the machine.
   AnalysisMode analysis = AnalysisAuto;
-  int deepSearchIterations = 0;
   // Elimination order of the parameters after the sparse elimination ranges, used instead of the
-  // fill-reducing (AMD) order when non-empty (ignored by AddFillForGivenElims and AddFillNone,
-  // which do not reorder): entry k is the parameter
-  // eliminated k-th, counted from the end of the ranges (a permutation of 0..n-1, n the number
-  // of those parameters). For problems whose structure is known a priori, as a band from a
-  // trajectory ordered in time. The elimination tree may still reorder within the order's
-  // freedom (a postorder, which adds no fill), and `elimLastIds` still go last.
+  // fill-reducing (AMD) order when non-empty: entry k is the parameter eliminated k-th, counted
+  // from the end of the ranges (a permutation of 0..n-1, n the number of those parameters). For
+  // problems whose structure is known a priori, as a band from a trajectory ordered in time. The
+  // elimination tree may still reorder within the order's freedom (a postorder, which adds no
+  // fill), and `elimLastIds` still go last. Not allowed with AddFillNone and
+  // AddFillForGivenElims, which do not reorder.
   std::vector<int64_t> bottomPermutation;
 };
 

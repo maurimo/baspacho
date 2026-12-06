@@ -65,17 +65,15 @@ struct EliminationTree {
 
   // how the merges are chosen by processTree. Auto: Optimized after buildTreeFast, Greedy after
   // buildTree. Relaxed: relaxed amalgamation (computeMergesFast). Greedy: computeMerges, greedy
-  // on an estimate of the merge's effect on the two nodes. Optimized/Deep: computeMergesOptimized
-  enum MergeMode { MergeAuto, MergeRelaxed, MergeGreedy, MergeOptimized, MergeDeep };
+  // on an estimate of the merge's effect on the two nodes. Optimized: computeMergesOptimized
+  enum MergeMode { MergeAuto, MergeRelaxed, MergeGreedy, MergeOptimized };
   MergeMode mergeMode = MergeAuto;
-  int deepIterations = 0;     // MergeDeep: rounds of iterated local search
   double optimizedCost = -1;  // set by computeMergesOptimized: estimated time of the factor
 
   // merges minimizing the factor time estimated by the computation model with the exact cost of
-  // the operations (MergeOptimizer, steepest descent): from the (capped) fundamental and the
-  // relaxed supernodes, or (deep) on single spans from more starting points (including the result
-  // of computeMerges after buildTree) followed by `deepIterations` rounds of local search
-  void computeMergesOptimized(MergeMode mode);
+  // the operations (MergeOptimizer, steepest descent) from the (capped) fundamental and from the
+  // relaxed supernodes, keeping the better result
+  void computeMergesOptimized();
 
   // span-level partition of computeMergesFast (fundamental: only fill-free merges, up to a size)
   std::vector<int64_t> partitionFast(bool fundamental, double fundamentalCap);
@@ -89,7 +87,8 @@ struct EliminationTree {
   // init data
   std::vector<int64_t> paramSize;
   const SparseStructure& ss;  // input
-  const ComputationModel& compMod;
+  const ComputationModel& compMod;     // the given model, or model_OpenBlas_i7_1185g7
+  const ComputationModel& optCompMod;  // (computeMergesOptimized) or model_..._nonneg
 
   // generated data, buildTree
   std::vector<int64_t> parent;

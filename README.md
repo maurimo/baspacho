@@ -204,7 +204,7 @@ build/baspacho/benchmarking/InitBench -bal ~/BAL/problem-871-527480-pre.txt -rep
 It exits with an error if a solution is inaccurate (relative error above 1e-6) or not finite, so it
 can also be used as a numerical check. It also compares analyses by the factorization time
 estimated by computation models without factoring (`-model cpu,file:model.txt -modes
-exact,fast,deep`), and collects the timings for fitting a model (`-collect`, see
+exact,fast,relaxed`), and collects the timings for fitting a model (`-collect`, see
 [doc/analysis.md](doc/analysis.md)).
 
 ### `BAL_bench`

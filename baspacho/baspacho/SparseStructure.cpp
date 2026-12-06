@@ -321,7 +321,9 @@ SparseStructure SparseStructure::addIndependentEliminationFill(int64_t elimStart
             }
           }
         }
-        for (int64_t i : (bitmap || buckets) ? std::vector<int64_t>() : low) {
+        static const std::vector<int64_t> noRows;
+        const std::vector<int64_t>& lowWalk = (bitmap || buckets) ? noRows : low;  // (no copy)
+        for (int64_t i : lowWalk) {
           out.push_back(i);
           if (i >= elimStart) {  // walk rows of elim column i, below k
             for (int64_t t = elimPtrs[i - elimStart], tEnd = elimPtrs[i - elimStart + 1]; t < tEnd;

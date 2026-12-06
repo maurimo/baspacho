@@ -11,14 +11,34 @@ Unreleased (maurimo/baspacho, November 2026)
 
 ### Performance
 - `createSolver` (symbolic analysis) 1.5-3x faster with an identical factor structure; `InitBench` tool
-- Fast symbolic analysis (`Settings::analysis`, `AnalysisAuto` default: fast on the CPU backends): elimination
-  tree and column counts in O(nnz(A)) with relaxed supernode amalgamation, analysis 3.2x faster (geometric
-  mean, up to 28x on 3D problems) with a factorization 1.4% slower according to the CPU computation model;
-  the GPU backends keep the exact, model-driven analysis
-- `model_Metal_CI_paravirtual` computation model for `BackendMetal`, fitted by `MetalComputationModelTest`;
-  `InitBench -model` estimates the factorization time with a computation model, without allocating the factor
+- Elimination fill of the sparse elimination ranges computed per point (bitmap of row pairs when there are few
+  rows, eg. BA cameras)
+
+### Symbolic analysis and computation models
+- `Settings::analysis`: how the parameters are merged into supernodes (see [doc/analysis.md](doc/analysis.md)).
+  Measured on a CPU (single thread, 37 problems, geometric means relative to the previous analysis):
+  - `AnalysisFast`, the default on the CPU backends: elimination tree and column counts in O(nnz(A)) without the
+    structure of the factor, merges by steepest descent on the factorization time estimated by the computation
+    model, with the exact cost of the operations `factor` issues. Analysis 0.85x the time, factorization as fast
+    (1.00x, range 0.69-1.22)
+  - `AnalysisRelaxed`: relaxed amalgamation, no model. Analysis 0.45x the time, factorization 0.95x on average
+    but up to 1.78x slower on large BA problems
+  - `AnalysisExact`: the previous analysis, still the default on the GPU backends and with a model having
+    negative coefficients
+- `Settings::bottomPermutation`: a given elimination order instead of AMD (eg. a band ordered in time)
+- `Solver::estimatedFactorTime`/`estimateFactorTime`: factorization time estimated by a computation model,
+  without allocating the factor
+- Model fitting in the library (`ComputationModelSamples`, `fitComputationModel`: non-negative least squares),
+  `FitModel` tool, `InitBench -collect`; models get a per-element assembly term (`asmblElemParam`)
+- New models: `model_Metal_CI_paravirtual` for `BackendMetal` (fitted by `MetalComputationModelTest` in CI),
+  `model_OpenBlas_i7_1185g7_nonneg` and `model_Cuda117_2080Ti_bounded` (non-negative coefficients, for Fast)
+- `InitBench`: synthetic problems (`-gen`), analyses compared by modelled factorization time (`-model`)
 
 ### Fixes and behavior changes
+- The CPU backends use `AnalysisFast` by default, so the supernodes differ from previous versions;
+  `AnalysisExact` restores the previous analysis
+- `bench -Z` writes the operation timings to `stats_<config>.txt` (read by `FitModel`) instead of one csv file
+  per operation; the `opt_comp_model` example is removed (replaced by `FitModel`)
 - A block that is not positive definite gives NaN in the factor on every backend (CPU backends left
   finite values)
 - `Settings::numThreads` is honored by the analysis (no thread pool with 1 thread)

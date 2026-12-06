@@ -63,8 +63,7 @@ Problem grid3d(int64_t n, int64_t bs) {
 
 // the estimate of the optimizer must be the time of the factor operations (as issued by
 // Solver::factor on the resulting skeleton) according to the model
-void checkOptimizedCost(const Problem& prob, const ComputationModel& model, bool deep,
-                        bool sparseElim) {
+void checkOptimizedCost(const Problem& prob, const ComputationModel& model, bool sparseElim) {
   vector<int64_t> perm = prob.ss.fillReducingPermutation();
   vector<int64_t> invPerm = inversePermutation(perm);
   SparseStructure ss = prob.ss.symmetricPermutation(invPerm, false);
@@ -73,14 +72,8 @@ void checkOptimizedCost(const Problem& prob, const ComputationModel& model, bool
     paramSize[invPerm[i]] = prob.paramSize[i];
   }
   EliminationTree et(paramSize, ss, &model);
-  if (deep) {
-    et.buildTree();
-    et.mergeMode = EliminationTree::MergeDeep;
-    et.deepIterations = 2;
-  } else {
-    et.buildTreeFast();
-    et.mergeMode = EliminationTree::MergeOptimized;
-  }
+  et.buildTreeFast();
+  et.mergeMode = EliminationTree::MergeOptimized;
   et.processTree(sparseElim);
   et.computeAggregateStruct();
   CoalescedBlockMatrixSkel skel(et.computeSpanStart(), et.lumpToSpan, et.colStart, et.rowParam);
@@ -95,37 +88,40 @@ TEST(MergeOptimizer, CostIsFactorTime) {
   for (const ComputationModel* model : models) {
     for (int i = 0; i < 20; i++) {
       Problem p = randomProblem(60 + 7 * i, 0.03 + 0.005 * (i % 4), 31 + i);
-      for (bool deep : {false, true}) {
-        for (bool sparseElim : {false, true}) {
-          checkOptimizedCost(p, *model, deep, sparseElim);
-        }
+      for (bool sparseElim : {false, true}) {
+        checkOptimizedCost(p, *model, sparseElim);
       }
     }
     for (int64_t bs : {1, 3}) {
       Problem p = grid3d(7, bs);
-      for (bool deep : {false, true}) {
-        checkOptimizedCost(p, *model, deep, false);
-      }
+      checkOptimizedCost(p, *model, false);
     }
   }
 }
 
-// the deep analysis starts (also) from the previous analysis' merges, and only improves
-TEST(MergeOptimizer, DeepNotWorseThanExact) {
+// the models with negative coefficients (the original fits) predict negative times for large
+// operations: Fast refuses them, and Auto falls back to the previous analysis (Exact)
+TEST(MergeOptimizer, NegativeModels) {
+  EXPECT_FALSE(ComputationModel::model_OpenBlas_i7_1185g7.isNonNegative());
+  EXPECT_FALSE(ComputationModel::model_Cuda117_2080Ti.isNonNegative());
+  EXPECT_LT(ComputationModel::model_Cuda117_2080Ti.sygeEst(3000, 3000, 3000), 0);
   for (const ComputationModel* model : models) {
-    for (int i = 0; i < 10; i++) {
-      Problem p = i < 8 ? randomProblem(80 + 11 * i, 0.04, 77 + i) : grid3d(6 + i - 8, 2);
-      Settings settings;
-      settings.backend = BackendRef;
-      settings.computationModel = model;
-      settings.analysis = AnalysisExact;
-      double tExact =
-          createSolver(settings, p.paramSize, p.ss)->estimatedFactorTime(*model).supernodal;
-      settings.analysis = AnalysisDeep;
-      double tDeep =
-          createSolver(settings, p.paramSize, p.ss)->estimatedFactorTime(*model).supernodal;
-      EXPECT_LE(tDeep, tExact * (1 + 1e-9));
-    }
+    EXPECT_TRUE(model->isNonNegative());
+  }
+  Problem p = grid3d(6, 2);
+  for (const ComputationModel* model :
+       {&ComputationModel::model_OpenBlas_i7_1185g7, &ComputationModel::model_Cuda117_2080Ti}) {
+    Settings settings;
+    settings.backend = BackendRef;
+    settings.computationModel = model;
+    settings.analysis = AnalysisFast;
+    EXPECT_THROW(createSolver(settings, p.paramSize, p.ss), std::exception);
+    settings.analysis = AnalysisExact;
+    auto exact = createSolver(settings, p.paramSize, p.ss);
+    settings.analysis = AnalysisAuto;
+    auto autoSolver = createSolver(settings, p.paramSize, p.ss);
+    EXPECT_EQ(autoSolver->skel().lumpToSpan, exact->skel().lumpToSpan);
+    EXPECT_EQ(autoSolver->skel().spanStart, exact->skel().spanStart);
   }
 }
 
