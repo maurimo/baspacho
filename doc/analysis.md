@@ -186,8 +186,22 @@ procedure is no better: it then refuses the steps of the merge chains and under-
 The figures below are for a suite of BAL bundle adjustment, SE-Sync pose graph, SuiteSparse FEM
 problems, and synthetic 2D/3D grids, kNN meshes, SLAM, power-law, banded and random graphs.
 
-**Measured on a CPU** (a 4-core VPS, single thread, 37 problems), with a model fitted on that
-machine for Fast. Geometric means relative to Exact, with the range over the problems:
+**Measured on a CPU** (a 4-core VPS, single thread), geometric means relative to Exact, with the
+range over the problems.
+
+With the default models (`AnalysisAuto`, ie. Fast with `model_OpenBlas_i7_1185g7_nonneg`, against
+Exact with `model_OpenBlas_i7_1185g7`), 39 problems:
+
+| | Exact | Fast |
+|---|---|---|
+| analysis time | 1 | 0.80 [0.08, 2.19] |
+| factorization time | 1 | 0.96 [0.50, 1.30] |
+
+Fast's analysis is much faster on 3D problems (0.08x on a 40³ grid), and slower on some 2D and
+sequential ones, all under a second. Its factorizations are within ±15% of Exact's on 25 of the 39 problems, with
+the largest gain on large bundle adjustment problems (0.50x on BAL with 961 cameras).
+
+With a model fitted on that machine driving all the analyses, 37 problems:
 
 | | Relaxed | Exact | Fast |
 |---|---|---|---|

@@ -16,11 +16,11 @@ Unreleased (maurimo/baspacho, November 2026)
 
 ### Symbolic analysis and computation models
 - `Settings::analysis`: how the parameters are merged into supernodes (see [doc/analysis.md](doc/analysis.md)).
-  Measured on a CPU (single thread, 37 problems, geometric means relative to the previous analysis):
+  Measured on a CPU (single thread, 37-39 problems, geometric means relative to the previous analysis):
   - `AnalysisFast`, the default on the CPU backends: elimination tree and column counts in O(nnz(A)) without the
     structure of the factor, merges by steepest descent on the factorization time estimated by the computation
-    model, with the exact cost of the operations `factor` issues. Analysis 0.85x the time, factorization as fast
-    (1.00x, range 0.69-1.22)
+    model, with the exact cost of the operations `factor` issues. With the default models, analysis 0.80x the
+    time (range 0.08-2.2x) and factorization 0.96x (range 0.50-1.30)
   - `AnalysisRelaxed`: relaxed amalgamation, no model. Analysis 0.45x the time, factorization 0.95x on average
     but up to 1.78x slower on large BA problems
   - `AnalysisExact`: the previous analysis, still the default on the GPU backends and with a model having

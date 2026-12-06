@@ -253,10 +253,10 @@ struct Settings {
   // * Relaxed: as Fast without the model, merging by the fraction of explicit zeros only.
   // * Auto: Fast on the CPU backends; Exact on the GPU backends (Fast is not validated on GPU
   //   hardware) and when `computationModel` has negative coefficients (as the original fits).
-  // Measured on a CPU (single thread, 37 problems, geometric means relative to Exact), the
-  // analysis takes 0.85x (Fast) and 0.45x (Relaxed) the time, and the factorization 1.00x (Fast,
-  // range 0.69-1.22) and 0.95x (Relaxed, range 0.67-1.78). The model-driven merges pay off only
-  // as far as the model is accurate on the machine.
+  // Measured on a CPU (single thread, 37-39 problems, geometric means relative to Exact), the
+  // analysis takes 0.80x (Fast, with the default models) and 0.45x (Relaxed) the time, and the
+  // factorization 0.96x (Fast, range 0.50-1.30) and 0.95x (Relaxed, range 0.67-1.78). The
+  // model-driven merges pay off only as far as the model is accurate on the machine.
   AnalysisMode analysis = AnalysisAuto;
   // Elimination order of the parameters after the sparse elimination ranges, used instead of the
   // fill-reducing (AMD) order when non-empty: entry k is the parameter eliminated k-th, counted
