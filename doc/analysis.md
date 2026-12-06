@@ -198,8 +198,8 @@ Exact with `model_OpenBlas_i7_1185g7`), 39 problems:
 | factorization time | 1 | 0.96 [0.50, 1.30] |
 
 Fast's analysis is much faster on 3D problems (0.08x on a 40³ grid), and slower on some 2D and
-sequential ones, all under a second. Its factorizations are within ±15% of Exact's on 25 of the 39 problems, with
-the largest gain on large bundle adjustment problems (0.50x on BAL with 961 cameras).
+sequential ones, all under a second. Its factorizations are within ±15% of Exact's on 25 of the 39
+problems, with the largest gain on large bundle adjustment problems (0.50x on BAL with 961 cameras).
 
 With a model fitted on that machine driving all the analyses, 37 problems:
 
