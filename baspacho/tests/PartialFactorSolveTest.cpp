@@ -591,6 +591,10 @@ TEST(Partial, PartialFragmentedAddMv_Blas_float) {
   testPartialFragmentedAddMv_Many<float>([] { return fastOps(); });
 }
 
+TEST(Partial, PartialFragmentedAddMv_BlasSingleThread_double) {
+  testPartialFragmentedAddMv_Many<double>([] { return fastOps(1); });
+}
+
 template <typename T>
 void testPartialFragmentedSolveL_Many(const std::function<OpsPtr()>& genOps) {
   for (int i = 0; i < 20; i++) {
@@ -666,6 +670,10 @@ TEST(Partial, PartialFragmentedSolveL_Blas_double) {
 
 TEST(Partial, PartialFragmentedSolveL_Blas_float) {
   testPartialFragmentedSolveL_Many<float>([] { return fastOps(); });
+}
+
+TEST(Partial, PartialFragmentedSolveL_BlasSingleThread_double) {
+  testPartialFragmentedSolveL_Many<double>([] { return fastOps(1); });
 }
 
 template <typename T>
@@ -745,4 +753,42 @@ TEST(Partial, PartialFragmentedSolveLt_Blas_double) {
 
 TEST(Partial, PartialFragmentedSolveLt_Blas_float) {
   testPartialFragmentedSolveLt_Many<float>([] { return fastOps(); });
+}
+
+TEST(Partial, PartialFragmentedSolveLt_BlasSingleThread_double) {
+  testPartialFragmentedSolveLt_Many<double>([] { return fastOps(1); });
+}
+
+// fragmented ops must give bit-identical results for any number of threads
+TEST(Partial, PartialFragmentedOps_SameForAnyNumThreads_double) {
+  int numParams = 215;
+  auto colBlocks = randomCols(numParams, 0.03, 57);
+  colBlocks = makeIndependentElimSet(colBlocks, 0, 150);
+  SparseStructure sortedSs = columnsToCscStruct(colBlocks);
+  vector<int64_t> paramSize = randomVec(sortedSs.ptrs.size() - 1, 2, 3, 47);
+  vector<int64_t> spanStart = paramSize;
+  spanStart.push_back(0);
+  cumSumVec(spanStart);
+  vector<int64_t> lumpToSpan(sortedSs.ptrs.size());
+  std::iota(lumpToSpan.begin(), lumpToSpan.end(), 0);
+  CoalescedBlockMatrixSkel factorSkel(spanStart, lumpToSpan, sortedSs.ptrs, sortedSs.inds);
+  const int64_t nocross = minNumSparseElimNodes + 1;
+  vector<double> data = randomData<double>(factorSkel.dataSize(), -1.0, 1.0, 9);
+  factorSkel.damp(data, 0.0, 5.0);
+  const int64_t order = factorSkel.order();
+  const vector<double> vecIn = randomData<double>(order, -1.0, 1.0, 49);
+
+  // results of fragmented MV, solveL and solveLt
+  auto evaluate = [&](int numThreads) {
+    Solver solver(CoalescedBlockMatrixSkel(factorSkel), {}, {}, fastOps(numThreads));
+    vector<double> mv(order, 0.0), solveL = vecIn, solveLt = vecIn;
+    solver.addMvFrom(data.data(), nocross, vecIn.data(), order, mv.data(), order, 1, 3.5);
+    solver.solveLFrom(data.data(), nocross, solveL.data(), order, 1);
+    solver.solveLtFrom(data.data(), nocross, solveLt.data(), order, 1);
+    return std::make_tuple(mv, solveL, solveLt);
+  };
+  const auto reference = evaluate(1);
+  for (int numThreads : {2, 4, 16}) {
+    ASSERT_EQ(evaluate(numThreads), reference) << "numThreads = " << numThreads;
+  }
 }
