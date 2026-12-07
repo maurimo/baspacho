@@ -30,10 +30,6 @@ using namespace std;
 using hrc = chrono::high_resolution_clock;
 using tdelta = chrono::duration<double>;
 
-// sparse elimination ranges with fewer matrix entries are processed by one thread: a problem can
-// have hundreds of small ranges, and waking the threads costs more than the work
-static constexpr int64_t kMinParallelElimEntries = 16384;
-
 static bool elimRangeUsesThreads(const CoalescedBlockMatrixSkel& skel, int64_t lumpsBegin,
                                  int64_t lumpsEnd) {
   return skel.chainData[skel.chainColPtr[lumpsEnd]] -
@@ -138,8 +134,8 @@ struct BlasNumericCtx : CpuBaseNumericCtx<T> {
         }
       }
     } else {
-      // each thread needs offsets for all the spans: the arrays are kept for the next ranges
-      // and factorizations
+      // each thread needs offsets for all the spans: the arrays are kept for the next ranges of
+      // this factorization (the numeric context lives for one call to factor)
       struct ElimContext {
         BlasNumericCtx* owner;
         std::vector<int64_t> spanToChainOffset;
@@ -275,7 +271,7 @@ struct BlasNumericCtx : CpuBaseNumericCtx<T> {
   using CpuBaseNumericCtx<T>::tempBuffer;
   using CpuBaseNumericCtx<T>::spanToChainOffset;
 
-  // per-thread span-to-chain offsets of doElimination
+  // per-thread span-to-chain offsets of doElimination, reused by the ranges of a factorization
   std::mutex elimScratchMutex;
   std::vector<std::vector<int64_t>> elimScratch;
 

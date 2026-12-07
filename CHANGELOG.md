@@ -19,6 +19,8 @@ Unreleased (maurimo/baspacho, November 2026)
   processed by one thread, and the routine eliminating a row is chosen per row instead of per range: pose graphs
   factor up to 1.6x faster with one thread (g2o city10000 24ms -> 15ms). On 72 problems (geometric means):
   `factor` 0.94x the time with one thread, with no problem more than 5% slower
+- Fixed: the CPU sparse elimination of rows with few blocks read past the end of the eliminated column (results
+  unaffected, but a data race with other threads, and possibly past the end of the matrix data)
 - `AnalysisFast`: the two descents of the merge search run concurrently (`createSolver` 0.91x the time with 16
   threads, 0.98x with one), with the same supernodes
 

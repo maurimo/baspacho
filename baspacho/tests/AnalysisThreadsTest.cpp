@@ -10,11 +10,14 @@
 // with any number of threads. Separate test binary: no other test may start threads before.
 #include <gtest/gtest.h>
 #include <algorithm>
+#include <atomic>
 #include <fstream>
 #include <random>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
+#include "baspacho/baspacho/AnalysisParallel.h"
 #include "baspacho/baspacho/Solver.h"
 #include "baspacho/baspacho/SparseStructure.h"
 
@@ -82,4 +85,19 @@ TEST(AnalysisThreads, SingleThreadedAnalysisStartsNoThreads) {
   EXPECT_EQ(serial->skel().chainColPtr, parallel->skel().chainColPtr);
   EXPECT_EQ(serial->skel().chainRowSpan, parallel->skel().chainRowSpan);
   EXPECT_EQ(serial->skel().chainData, parallel->skel().chainData);
+}
+
+// analysisParallelTasks runs all the tasks, and when several of them throw the caller gets one
+// exception, once the tasks are over (and the process is not terminated by a second exception
+// thrown while unwinding). After the test above: this one starts threads
+TEST(AnalysisThreads, ParallelTasksExceptions) {
+  for (int numThreads : {1, 4}) {
+    AnalysisThreadsScope scope(numThreads);
+    atomic<int> runs{0};
+    analysisParallelTasks(3, [&](int64_t) { runs++; });
+    EXPECT_EQ(runs, 3);
+    EXPECT_THROW(
+        analysisParallelTasks(3, [&](int64_t i) { throw runtime_error("task " + to_string(i)); }),
+        runtime_error);
+  }
 }

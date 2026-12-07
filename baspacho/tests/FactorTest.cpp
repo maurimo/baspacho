@@ -17,6 +17,7 @@
 #include <sstream>
 #include "baspacho/baspacho/CoalescedBlockMatrix.h"
 #include "baspacho/baspacho/EliminationTree.h"
+#include "baspacho/baspacho/MatOpsCpuBase.h"
 #include "baspacho/baspacho/Solver.h"
 #include "baspacho/baspacho/SparseStructure.h"
 #include "baspacho/baspacho/Utils.h"
@@ -237,13 +238,13 @@ TEST(Factor, SparseElimAndFactor_Many_Ref_float) {
   testSparseElimAndFactor_Many<float>([] { return simpleOps(); });
 }
 
-// Sparse elimination ranges with enough data to be processed by many threads (smaller ranges are
-// run by one thread, see kMinParallelElimEntries in MatOpsFast.cpp), also preceded by a few small
+// Sparse elimination ranges with enough data to be processed by many threads by BackendFast
+// (smaller ranges are run by one thread, see kMinParallelElimEntries), also preceded by a few small
 // ranges, each touching few of the rows below. With `hub` the first parameter after the eliminated
 // ones is connected to all the following ones and to one eliminated parameter: a row with one
-// block and a long target column, which is eliminated by the bisection routine (see
-// rowUsesChainOffsets in MatOpsCpuBase.h). Factor and solve are compared with a dense
-// factorization.
+// block and a long target column, which BackendFast eliminates by bisection (see
+// rowUsesChainOffsets). The test checks that its ranges are of these kinds. Factor and solve are
+// compared with a dense factorization.
 template <typename T>
 void testSparseElimLargeRanges(const std::function<OpsPtr()>& genOps, double fill, int64_t numTail,
                                int64_t minSize, int64_t maxSize, bool hub) {
@@ -272,10 +273,6 @@ void testSparseElimLargeRanges(const std::function<OpsPtr()>& genOps, double fil
   ASSERT_GE(et.sparseElimRanges[1], numElim);
 
   CoalescedBlockMatrixSkel skel(et.computeSpanStart(), et.lumpToSpan, et.colStart, et.rowParam);
-  if (hub) {
-    int64_t hubLump = skel.spanToLump[numElim];
-    ASSERT_GT(skel.chainColPtr[hubLump + 1] - skel.chainColPtr[hubLump], 256);
-  }
   vector<T> origData = randomData<T>(skel.dataSize(), -1.0, 1.0, 9);
   skel.damp(origData, T(0.0), T(skel.order() * 1.5));
   int64_t order = skel.order(), nRHS = 3;
@@ -291,12 +288,44 @@ void testSparseElimLargeRanges(const std::function<OpsPtr()>& genOps, double fil
       // independent columns can be eliminated in any number of ranges
       ranges.insert(ranges.begin() + 1, {3, 10, 25});
     }
-    int64_t lastBegin = ranges[ranges.size() - 2], lastEnd = ranges.back();
-    ASSERT_GE(
-        skel.chainData[skel.chainColPtr[lastEnd]] - skel.chainData[skel.chainColPtr[lastBegin]],
-        16384);
 
-    Solver solver(CoalescedBlockMatrixSkel(skel), std::move(ranges), {}, genOps());
+    Solver solver(CoalescedBlockMatrixSkel(skel), vector<int64_t>(ranges), {}, genOps());
+
+    // kinds of ranges: with data for many threads or not, with its rows sorted or counted (see
+    // prepareElimination), with rows eliminated by bisection
+    int64_t numLarge = 0, numSmall = 0, numSorted = 0, numCounted = 0;
+    int64_t numBisectRowsLarge = 0, numBisectRowsSmall = 0;
+    for (size_t r = 0; r + 1 < ranges.size(); r++) {
+      const CpuBaseSymElimCtx* elim =
+          dynamic_cast<const CpuBaseSymElimCtx*>(&solver.internalGetElimCtx(r));
+      ASSERT_NE(elim, nullptr);
+      ASSERT_EQ(elim->rowPtr.size(), elim->rowSpan.size() + 1);
+      bool large = skel.chainData[skel.chainColPtr[ranges[r + 1]]] -
+                       skel.chainData[skel.chainColPtr[ranges[r]]] >=
+                   kMinParallelElimEntries;
+      int64_t numSpanRows = skel.numSpans() - skel.lumpToSpan[ranges[r + 1]];
+      bool counted = (int64_t)elim->colLump.size() * 4 >= numSpanRows;
+      int64_t numBisectRows = 0;
+      for (size_t sRel = 0; sRel < elim->rowSpan.size(); sRel++) {
+        numBisectRows += !CpuBaseNumericCtx<T>::rowUsesChainOffsets(*elim, skel, sRel);
+      }
+      (large ? numLarge : numSmall)++;
+      (counted ? numCounted : numSorted)++;
+      (large ? numBisectRowsLarge : numBisectRowsSmall) += numBisectRows;
+    }
+    ASSERT_GT(numLarge, 0);
+    ASSERT_GT(numCounted, 0);
+    if (splitRanges) {
+      ASSERT_GT(numSmall, 0);
+      ASSERT_GT(numSorted, 0);
+    }
+    if (hub) {
+      ASSERT_GT(numBisectRowsLarge, 0);
+      if (splitRanges) {
+        ASSERT_GT(numBisectRowsSmall, 0);
+      }
+    }
+
     vector<T> data = origData;
     solver.factor(data.data());
     Matrix<T> computedMat = solver.skel().densify(data);
@@ -328,6 +357,72 @@ TEST(Factor, SparseElim_LargeRanges_Ref_double) {
 
 TEST(Factor, SparseElim_LargeRanges_Blas_float) {
   testSparseElimLargeRanges<float>([] { return fastOps(); });
+}
+
+// The last eliminated lump is large, and its only block below the diagonal is in a row eliminated
+// by bisection (one block, target column with many blocks): the products of that routine must
+// not involve the rows of the column above the block. They did, reading as many entries past the
+// column as the size of its diagonal block, here more than the data of the following lumps.
+template <typename T>
+void testSparseElimBisectionLastLump() {
+  constexpr int64_t numElim = 60, numTail = 258, largeSize = 300;
+  int64_t numParams = numElim + numTail;
+  vector<set<int64_t>> colBlocks(numParams);
+  vector<int64_t> paramSize(numParams, 1);
+  for (int64_t c = 0; c < numElim; c++) {
+    // the large parameter is connected to the first of the tail, the others to the following ones
+    bool large = c == numElim - 1;
+    paramSize[c] = large ? largeSize : 2;
+    colBlocks[c] = {c, large ? numElim : numElim + 1 + c};
+  }
+  for (int64_t r = numElim; r < numParams; r++) {
+    colBlocks[numElim].insert(r);  // the first of the tail is connected to all the tail
+    colBlocks[r].insert(r);
+  }
+  SparseStructure sortedSs = columnsToCscStruct(colBlocks).transpose();
+
+  EliminationTree et(paramSize, sortedSs);
+  et.buildTree();
+  et.processTree(/* compute sparse elim ranges = */ true);
+  et.computeAggregateStruct();
+
+  CoalescedBlockMatrixSkel skel(et.computeSpanStart(), et.lumpToSpan, et.colStart, et.rowParam);
+  vector<T> data = randomData<T>(skel.dataSize(), -1.0, 1.0, 9);
+  skel.damp(data, T(0.0), T(skel.order() * 1.5));
+  Matrix<T> verifyMat = skel.densify(data);
+  Eigen::LLT<Eigen::Ref<Matrix<T>>> llt(verifyMat);
+
+  // the structure described above
+  int64_t lastLump = numElim - 1;
+  ASSERT_EQ(skel.lumpToSpan[numElim], numElim);
+  int64_t colBegin = skel.chainColPtr[lastLump], colEnd = skel.chainColPtr[lastLump + 1];
+  ASSERT_EQ(skel.lumpStart[lastLump + 1] - skel.lumpStart[lastLump], largeSize);
+  ASSERT_EQ(colEnd - colBegin, 2);
+  ASSERT_LT(skel.dataSize() - skel.chainData[colEnd], largeSize * largeSize);
+
+  // (the eliminated parameters are independent: one range with all of them, whatever the ranges
+  // found by the elimination tree)
+  Solver solver(CoalescedBlockMatrixSkel(skel), vector<int64_t>{0, numElim}, {}, fastOps());
+  const CpuBaseSymElimCtx* elim =
+      dynamic_cast<const CpuBaseSymElimCtx*>(&solver.internalGetElimCtx(0));
+  ASSERT_NE(elim, nullptr);
+  int64_t numBisectRowsOfLastLump = 0;
+  for (size_t sRel = 0; sRel < elim->rowSpan.size(); sRel++) {
+    if (elim->rowSpan[sRel] == skel.chainRowSpan[colBegin + 1]) {
+      numBisectRowsOfLastLump += !CpuBaseNumericCtx<T>::rowUsesChainOffsets(*elim, skel, sRel);
+    }
+  }
+  ASSERT_EQ(numBisectRowsOfLastLump, 1);
+
+  solver.factor(data.data());
+  Matrix<T> computedMat = solver.skel().densify(data);
+  ASSERT_NEAR(Matrix<T>((verifyMat - computedMat).template triangularView<Eigen::Lower>()).norm() /
+                  Matrix<T>(verifyMat.template triangularView<Eigen::Lower>()).norm(),
+              0, Epsilon<T>::value);
+}
+
+TEST(Factor, SparseElim_BisectionLastLump_Blas_double) {
+  testSparseElimBisectionLastLump<double>();
 }
 
 // Problem with (sparseElim) or without sparse elimination, and positive definite data. In

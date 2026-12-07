@@ -10,6 +10,7 @@
 #include <dispenso/parallel_for.h>
 #include <algorithm>
 #include <cstdint>
+#include <exception>
 
 namespace BaSpaCho {
 
@@ -64,8 +65,24 @@ void analysisParallelTasks(int64_t n, F&& f) {
   for (int64_t i = 1; i < n; i++) {
     taskSet.schedule([&f, i]() { f(i); });
   }
-  f(0);
-  taskSet.wait();
+  // the first exception is rethrown once all the tasks are over (the tasks use f, and a second
+  // exception thrown by the destructor of the task set while unwinding would terminate)
+  std::exception_ptr error;
+  try {
+    f(0);
+  } catch (...) {
+    error = std::current_exception();
+  }
+  try {
+    taskSet.wait();
+  } catch (...) {
+    if (!error) {
+      error = std::current_exception();
+    }
+  }
+  if (error) {
+    std::rethrow_exception(error);
+  }
 }
 
 }  // end namespace BaSpaCho

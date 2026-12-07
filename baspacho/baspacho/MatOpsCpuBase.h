@@ -25,6 +25,14 @@
 
 namespace BaSpaCho {
 
+// Sparse elimination ranges with fewer matrix entries are processed by one thread (BackendFast): a
+// problem can have hundreds of small ranges, and waking the threads costs more than the work
+constexpr int64_t kMinParallelElimEntries = 16384;
+
+// A row is eliminated by bisection instead of with the offsets of its target column, if the
+// column has more than this number of blocks per block of the row (see rowUsesChainOffsets)
+constexpr int64_t kMaxColChainsPerRowChain = 256;
+
 using OuterStride = Eigen::OuterStride<>;
 template <typename T>
 using OuterStridedMatM =
@@ -348,7 +356,6 @@ struct CpuBaseNumericCtx : NumericCtx<T> {
   // the row has chains
   static bool rowUsesChainOffsets(const CpuBaseSymElimCtx& elim,
                                   const CoalescedBlockMatrixSkel& skel, int64_t sRel) {
-    constexpr int64_t kMaxColChainsPerRowChain = 256;
     int64_t targetLump = skel.spanToLump[elim.rowSpan[sRel]];
     int64_t colChains = skel.chainColPtr[targetLump + 1] - skel.chainColPtr[targetLump];
     return colChains <= kMaxColChainsPerRowChain * (elim.rowPtr[sRel + 1] - elim.rowPtr[sRel]);
@@ -432,7 +439,9 @@ struct CpuBaseNumericCtx : NumericCtx<T> {
 
       int64_t nRowsAbove = skel.chainRowsTillEnd[ptrStart - 1];
       int64_t nRowsChain = skel.chainRowsTillEnd[ptrStart] - nRowsAbove;
-      int64_t nRowsOnward = skel.chainRowsTillEnd[ptrEnd - 1];
+      // (rows from this chain to the end of the column: with the rows above too, the product
+      // below would read past the column, into data being written by other threads)
+      int64_t nRowsOnward = skel.chainRowsTillEnd[ptrEnd - 1] - nRowsAbove;
       int64_t dataOffset = skel.chainData[ptrStart];
       BASPACHO_CHECK_EQ(nRowsChain, skel.spanStart[s + 1] - skel.spanStart[s]);
       int64_t lumpSize = skel.lumpStart[lump + 1] - skel.lumpStart[lump];
