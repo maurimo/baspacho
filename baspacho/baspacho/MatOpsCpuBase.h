@@ -15,6 +15,14 @@
 #include "baspacho/baspacho/MatOps.h"
 #include "baspacho/baspacho/Utils.h"
 
+#if defined(__GNUC__) || defined(__clang__)
+#define BASPACHO_NOINLINE __attribute__((noinline))
+#elif defined(_MSC_VER)
+#define BASPACHO_NOINLINE __declspec(noinline)
+#else
+#define BASPACHO_NOINLINE
+#endif
+
 namespace BaSpaCho {
 
 using OuterStride = Eigen::OuterStride<>;
@@ -33,12 +41,12 @@ struct CpuBaseSymElimCtx : SymElimCtx {
   CpuBaseSymElimCtx() {}
   virtual ~CpuBaseSymElimCtx() override {}
 
-  // per-row pointers to chains in a rectagle:
-  // * span-rows from lumpToSpan[lumpsEnd],
-  // * board cols in interval lumpsBegin:lumpsEnd
-  int64_t spanRowBegin;
+  // the chains in the rectangle of the span-rows from lumpToSpan[lumpsEnd], and the lump cols in
+  // the interval lumpsBegin:lumpsEnd, grouped by row. Only the rows having chains are stored (in
+  // increasing order): a problem can have hundreds of ranges, each touching few of the rows
   int64_t maxBufferSize;
-  std::vector<int64_t> rowPtr;       // row data pointer
+  std::vector<int64_t> rowSpan;      // span of each row
+  std::vector<int64_t> rowPtr;       // row data pointer (rowSpan.size() + 1 entries)
   std::vector<int64_t> colLump;      // col-lump
   std::vector<int64_t> chainColOrd;  // order in col chain elements
 };
@@ -56,35 +64,76 @@ struct CpuBaseSymbolicCtx : SymbolicCtx {
 
     int64_t spanRowBegin = skel.lumpToSpan[lumpsEnd];
     int64_t numSpanRows = skel.spanStart.size() - 1 - spanRowBegin;
-    elim->rowPtr.assign(numSpanRows + 1, 0);
+    int64_t totNumChains = 0;
     for (int64_t l = lumpsBegin; l < lumpsEnd; l++) {
       for (int64_t i = skel.chainColPtr[l], iEnd = skel.chainColPtr[l + 1]; i < iEnd; i++) {
-        int64_t s = skel.chainRowSpan[i];
-        if (s < spanRowBegin) {
-          continue;
-        }
-        int64_t sRel = s - spanRowBegin;
-        elim->rowPtr[sRel]++;
+        totNumChains += skel.chainRowSpan[i] >= spanRowBegin;
       }
     }
-    int64_t totNumChains = cumSumVec(elim->rowPtr);
     elim->colLump.resize(totNumChains);
     elim->chainColOrd.resize(totNumChains);
-    for (int64_t l = lumpsBegin; l < lumpsEnd; l++) {
-      for (int64_t iBegin = skel.chainColPtr[l], iEnd = skel.chainColPtr[l + 1], i = iBegin;
-           i < iEnd; i++) {
-        int64_t s = skel.chainRowSpan[i];
-        if (s < spanRowBegin) {
-          continue;
+
+    if (totNumChains * 4 >= numSpanRows) {
+      // many chains: counting sort on all the span rows, then the empty rows are dropped
+      std::vector<int64_t> ptr(numSpanRows + 1, 0);
+      for (int64_t l = lumpsBegin; l < lumpsEnd; l++) {
+        for (int64_t i = skel.chainColPtr[l], iEnd = skel.chainColPtr[l + 1]; i < iEnd; i++) {
+          int64_t s = skel.chainRowSpan[i];
+          if (s >= spanRowBegin) {
+            ptr[s - spanRowBegin]++;
+          }
         }
-        int64_t sRel = s - spanRowBegin;
-        elim->colLump[elim->rowPtr[sRel]] = l;
-        elim->chainColOrd[elim->rowPtr[sRel]] = i - iBegin;
-        elim->rowPtr[sRel]++;
       }
+      cumSumVec(ptr);
+      for (int64_t l = lumpsBegin; l < lumpsEnd; l++) {
+        for (int64_t iBegin = skel.chainColPtr[l], iEnd = skel.chainColPtr[l + 1], i = iBegin;
+             i < iEnd; i++) {
+          int64_t s = skel.chainRowSpan[i];
+          if (s < spanRowBegin) {
+            continue;
+          }
+          int64_t sRel = s - spanRowBegin;
+          elim->colLump[ptr[sRel]] = l;
+          elim->chainColOrd[ptr[sRel]] = i - iBegin;
+          ptr[sRel]++;
+        }
+      }
+      rewindVec(ptr);
+      for (int64_t sRel = 0; sRel < numSpanRows; sRel++) {
+        if (ptr[sRel] < ptr[sRel + 1]) {
+          elim->rowSpan.push_back(sRel + spanRowBegin);
+          elim->rowPtr.push_back(ptr[sRel]);
+        }
+      }
+      elim->rowPtr.push_back(totNumChains);
+    } else {
+      // few chains (a range out of many): sorted by row (and lump), without visiting all the rows
+      struct Entry {
+        int64_t span, lump, ord;
+      };
+      std::vector<Entry> entries;
+      entries.reserve(totNumChains);
+      for (int64_t l = lumpsBegin; l < lumpsEnd; l++) {
+        for (int64_t iBegin = skel.chainColPtr[l], iEnd = skel.chainColPtr[l + 1], i = iBegin;
+             i < iEnd; i++) {
+          if (skel.chainRowSpan[i] >= spanRowBegin) {
+            entries.push_back({skel.chainRowSpan[i], l, i - iBegin});
+          }
+        }
+      }
+      std::sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) {
+        return a.span != b.span ? a.span < b.span : a.lump < b.lump;
+      });
+      for (int64_t q = 0; q < totNumChains; q++) {
+        if (q == 0 || entries[q].span != entries[q - 1].span) {
+          elim->rowSpan.push_back(entries[q].span);
+          elim->rowPtr.push_back(q);
+        }
+        elim->colLump[q] = entries[q].lump;
+        elim->chainColOrd[q] = entries[q].ord;
+      }
+      elim->rowPtr.push_back(totNumChains);
     }
-    rewindVec(elim->rowPtr);
-    elim->spanRowBegin = spanRowBegin;
 
     // max over the chains below the diagonal in the range of (rows of the column) * (rows of the
     // chain), ie computeMaxBufSize over all the rows, computed by columns (sequential access)
@@ -293,12 +342,25 @@ struct CpuBaseNumericCtx : NumericCtx<T> {
     return B_row;
   }
 
-  static void eliminateRowChain(const CpuBaseSymElimCtx& elim, const CoalescedBlockMatrixSkel& skel,
-                                T* data, int64_t sRel, std::vector<int64_t>& spanToChainOffset) {
-    int64_t s = sRel + elim.spanRowBegin;
-    if (elim.rowPtr[sRel] == elim.rowPtr[sRel + 1]) {
-      return;
-    }
+  // Which routine eliminates a row: eliminateRowChain sets the offsets of all the blocks of the
+  // target column once per row, eliminateVerySparseRowChain finds every updated block by bisection
+  // (and its updates are slower). The former, unless the target column has many more blocks than
+  // the row has chains
+  static bool rowUsesChainOffsets(const CpuBaseSymElimCtx& elim,
+                                  const CoalescedBlockMatrixSkel& skel, int64_t sRel) {
+    constexpr int64_t kMaxColChainsPerRowChain = 256;
+    int64_t targetLump = skel.spanToLump[elim.rowSpan[sRel]];
+    int64_t colChains = skel.chainColPtr[targetLump + 1] - skel.chainColPtr[targetLump];
+    return colChains <= kMaxColChainsPerRowChain * (elim.rowPtr[sRel + 1] - elim.rowPtr[sRel]);
+  }
+
+  // (kept out of line: when inlined into the loops over the rows it was 5% slower on bundle
+  // adjustment problems, with gcc 15)
+  BASPACHO_NOINLINE static void eliminateRowChain(const CpuBaseSymElimCtx& elim,
+                                                  const CoalescedBlockMatrixSkel& skel, T* data,
+                                                  int64_t sRel,
+                                                  std::vector<int64_t>& spanToChainOffset) {
+    int64_t s = elim.rowSpan[sRel];
     int64_t targetLump = skel.spanToLump[s];
     int64_t targetLumpSize = skel.lumpStart[targetLump + 1] - skel.lumpStart[targetLump];
     int64_t spanOffsetInLump = skel.spanStart[s] - skel.lumpStart[targetLump];
@@ -350,10 +412,7 @@ struct CpuBaseNumericCtx : NumericCtx<T> {
   static void eliminateVerySparseRowChain(const CpuBaseSymElimCtx& elim,
                                           const CoalescedBlockMatrixSkel& skel, T* data,
                                           int64_t sRel, std::vector<T>& reusableTmpBuf) {
-    int64_t s = sRel + elim.spanRowBegin;
-    if (elim.rowPtr[sRel] == elim.rowPtr[sRel + 1]) {
-      return;
-    }
+    int64_t s = elim.rowSpan[sRel];
     int64_t targetLump = skel.spanToLump[s];
     int64_t targetLumpSize = skel.lumpStart[targetLump + 1] - skel.lumpStart[targetLump];
     int64_t spanOffsetInLump = skel.spanStart[s] - skel.lumpStart[targetLump];

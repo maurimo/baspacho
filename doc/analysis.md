@@ -250,10 +250,11 @@ best results fit a model on the target configuration (section 3).
 the total time of each operation type exactly (by construction of the fit), with median relative
 errors on single operations of 9-35% (the largest for the assembly). On whole factorizations with
 one thread, the estimate is 0.95-0.98x the measured time (geometric mean) and within [0.8, 1.25]
-of it on 51-54 of 64 problems, with range [0.32, 1.37]: the worst cases are problems with
-hundreds of sparse elimination ranges, whose overheads the model does not describe. With threads
-the operations of different lumps overlap, and the sum of their times no longer estimates the
-wall time.
+of it on 51-54 of 64 problems, with range [0.32, 1.37]. The low end was a problem with 863 sparse
+elimination ranges, each paying an overhead proportional to the size of the matrix; that overhead
+has since been removed, and its factorization now takes a third of the estimate (0.03s against
+0.10s): the estimate of the sparse elimination part is a crude one. With threads the operations of
+different lumps overlap, and the sum of their times no longer estimates the wall time.
 
 On a different machine (a 4-core VPS, single thread) with the models fitted there, the three
 analyses gave the same factorization times within noise (Relaxed 0.95x, Fast 1.00x of Exact): the

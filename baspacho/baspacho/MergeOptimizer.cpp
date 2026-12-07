@@ -92,8 +92,10 @@ double MergeOptimizer::mergeDelta(int64_t k, int64_t p) {
   return delta;
 }
 
-void MergeOptimizer::applyMerge(int64_t k, int64_t p) {
-  total += mergeDelta(k, p);
+void MergeOptimizer::applyMerge(int64_t k, int64_t p) { applyMerge(k, p, mergeDelta(k, p)); }
+
+void MergeOptimizer::applyMerge(int64_t k, int64_t p, double delta) {
+  total += delta;
   mergeWith[k] = p;
   size[p] += size[k];
   numMerges++;
@@ -147,12 +149,21 @@ void MergeOptimizer::steepest() {
       kids[root(parent[k])].push_back(k);
     }
   }
-  // (-delta, k, version of k's entry): stale entries are skipped
-  vector<int64_t> version(numNodes, 0);
-  priority_queue<tuple<double, int64_t, int64_t>> heap;
+  // (-delta, k, version of k's entry), the largest first: stale entries are skipped
+  struct Entry {
+    double negDelta;
+    int32_t k, version;
+    bool operator<(const Entry& o) const {
+      return negDelta != o.negDelta ? negDelta < o.negDelta
+             : k != o.k             ? k < o.k
+                                    : version < o.version;
+    }
+  };
+  vector<int32_t> version(numNodes, 0);
+  priority_queue<Entry> heap;
   auto push = [&](int64_t k) {
     if (isCandidate(k)) {
-      heap.emplace(-mergeDelta(k, root(parent[k])), k, ++version[k]);
+      heap.push(Entry{-mergeDelta(k, root(parent[k])), (int32_t)k, ++version[k]});
     }
   };
   auto refreshAll = [&]() {
@@ -163,29 +174,30 @@ void MergeOptimizer::steepest() {
   };
   refreshAll();
   while (true) {
-    if (heap.empty() || get<0>(heap.top()) <= 0) {
+    if (heap.empty() || heap.top().negDelta <= 0) {
       // no improving merge according to the (maybe stale) values: refresh all
       refreshAll();
-      if (heap.empty() || get<0>(heap.top()) <= 0) {
+      if (heap.empty() || heap.top().negDelta <= 0) {
         break;
       }
     }
-    auto [negD, k, ver] = heap.top();
+    int64_t k = heap.top().k;
+    bool stale = heap.top().version != version[k];
     heap.pop();
-    if (ver != version[k] || !isCandidate(k)) {
+    if (stale || !isCandidate(k)) {
       continue;
     }
     int64_t p = root(parent[k]);
     double d = mergeDelta(k, p);
-    if (!heap.empty() && -d < get<0>(heap.top())) {
-      heap.emplace(-d, k, ++version[k]);  // no longer the best
+    if (!heap.empty() && -d < heap.top().negDelta) {
+      heap.push(Entry{-d, (int32_t)k, ++version[k]});  // no longer the best
       continue;
     }
     if (d >= 0) {
-      heap.emplace(-d, k, ++version[k]);
+      heap.push(Entry{-d, (int32_t)k, ++version[k]});
       continue;  // (the refresh above decides when to stop)
     }
-    applyMerge(k, p);
+    applyMerge(k, p, d);
     auto& pk = kids[p];
     pk.erase(std::find(pk.begin(), pk.end(), k));
     pk.insert(pk.end(), kids[k].begin(), kids[k].end());

@@ -237,6 +237,99 @@ TEST(Factor, SparseElimAndFactor_Many_Ref_float) {
   testSparseElimAndFactor_Many<float>([] { return simpleOps(); });
 }
 
+// Sparse elimination ranges with enough data to be processed by many threads (smaller ranges are
+// run by one thread, see kMinParallelElimEntries in MatOpsFast.cpp), also preceded by a few small
+// ranges, each touching few of the rows below. With `hub` the first parameter after the eliminated
+// ones is connected to all the following ones and to one eliminated parameter: a row with one
+// block and a long target column, which is eliminated by the bisection routine (see
+// rowUsesChainOffsets in MatOpsCpuBase.h). Factor and solve are compared with a dense
+// factorization.
+template <typename T>
+void testSparseElimLargeRanges(const std::function<OpsPtr()>& genOps, double fill, int64_t numTail,
+                               int64_t minSize, int64_t maxSize, bool hub) {
+  constexpr int64_t numElim = 200;
+  int64_t numParams = numElim + numTail;
+  auto colBlocks = randomCols(numParams, fill, 71);
+  colBlocks = makeIndependentElimSet(colBlocks, 0, numElim);
+  if (hub) {
+    for (int64_t c = 0; c < numElim; c++) {
+      colBlocks[c].erase(numElim);
+    }
+    colBlocks[0].insert(numElim);
+    for (int64_t r = numElim; r < numParams; r++) {
+      colBlocks[numElim].insert(r);
+    }
+  }
+  SparseStructure sortedSs = columnsToCscStruct(colBlocks).transpose();
+  vector<int64_t> paramSize = randomVec(sortedSs.ptrs.size() - 1, minSize, maxSize, 47);
+
+  EliminationTree et(paramSize, sortedSs);
+  et.buildTree();
+  et.processTree(/* compute sparse elim ranges = */ true);
+  et.computeAggregateStruct();
+  ASSERT_GE(et.sparseElimRanges.size(), 2);
+  ASSERT_EQ(et.sparseElimRanges[0], 0);
+  ASSERT_GE(et.sparseElimRanges[1], numElim);
+
+  CoalescedBlockMatrixSkel skel(et.computeSpanStart(), et.lumpToSpan, et.colStart, et.rowParam);
+  if (hub) {
+    int64_t hubLump = skel.spanToLump[numElim];
+    ASSERT_GT(skel.chainColPtr[hubLump + 1] - skel.chainColPtr[hubLump], 256);
+  }
+  vector<T> origData = randomData<T>(skel.dataSize(), -1.0, 1.0, 9);
+  skel.damp(origData, T(0.0), T(skel.order() * 1.5));
+  int64_t order = skel.order(), nRHS = 3;
+  vector<T> rhsData = randomData<T>(order * nRHS, -1.0, 1.0, 37);
+
+  Matrix<T> verifyMat = skel.densify(origData);
+  Eigen::LLT<Eigen::Ref<Matrix<T>>> llt(verifyMat);
+  Matrix<T> verifySol = llt.solve(Eigen::Map<Matrix<T>>(rhsData.data(), order, nRHS));
+
+  for (bool splitRanges : {false, true}) {
+    vector<int64_t> ranges = et.sparseElimRanges;
+    if (splitRanges) {
+      // independent columns can be eliminated in any number of ranges
+      ranges.insert(ranges.begin() + 1, {3, 10, 25});
+    }
+    int64_t lastBegin = ranges[ranges.size() - 2], lastEnd = ranges.back();
+    ASSERT_GE(
+        skel.chainData[skel.chainColPtr[lastEnd]] - skel.chainData[skel.chainColPtr[lastBegin]],
+        16384);
+
+    Solver solver(CoalescedBlockMatrixSkel(skel), std::move(ranges), {}, genOps());
+    vector<T> data = origData;
+    solver.factor(data.data());
+    Matrix<T> computedMat = solver.skel().densify(data);
+    ASSERT_NEAR(
+        Matrix<T>((verifyMat - computedMat).template triangularView<Eigen::Lower>()).norm() /
+            Matrix<T>(verifyMat.template triangularView<Eigen::Lower>()).norm(),
+        0, Epsilon<T>::value);
+
+    Matrix<T> sol = Eigen::Map<Matrix<T>>(rhsData.data(), order, nRHS);
+    solver.solve(data.data(), sol.data(), order, nRHS);
+    ASSERT_NEAR((verifySol - sol).norm() / verifySol.norm(), 0, Epsilon<T>::value);
+  }
+}
+
+template <typename T>
+void testSparseElimLargeRanges(const std::function<OpsPtr()>& genOps) {
+  testSparseElimLargeRanges<T>(genOps, 0.008, 100, 6, 10, false);
+  testSparseElimLargeRanges<T>(genOps, 0.1, 100, 6, 10, false);
+  testSparseElimLargeRanges<T>(genOps, 0.04, 280, 2, 4, true);
+}
+
+TEST(Factor, SparseElim_LargeRanges_Blas_double) {
+  testSparseElimLargeRanges<double>([] { return fastOps(); });
+}
+
+TEST(Factor, SparseElim_LargeRanges_Ref_double) {
+  testSparseElimLargeRanges<double>([] { return simpleOps(); });
+}
+
+TEST(Factor, SparseElim_LargeRanges_Blas_float) {
+  testSparseElimLargeRanges<float>([] { return fastOps(); });
+}
+
 // Problem with (sparseElim) or without sparse elimination, and positive definite data. In
 // `npdLump` (in the sparse elimination range or among the dense lumps) the diagonal block is
 // then made indefinite by a large negative diagonal entry

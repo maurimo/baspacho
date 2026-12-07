@@ -50,6 +50,9 @@ struct MergeOptimizer {
 
   void applyMerge(int64_t k, int64_t p);
 
+  // (as above, when mergeDelta(k, p) is known)
+  void applyMerge(int64_t k, int64_t p, double delta);
+
   // steepest descent: always applies the merge with the best (most negative) time change, the
   // values being re-evaluated when popped, after the lump or the parent's lump changed, and all
   // of them before stopping

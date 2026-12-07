@@ -13,6 +13,14 @@ Unreleased (maurimo/baspacho, November 2026)
 - `createSolver` (symbolic analysis) 1.5-3x faster with an identical factor structure; `InitBench` tool
 - Elimination fill of the sparse elimination ranges computed per point (bitmap of row pairs when there are few
   rows, eg. BA cameras)
+- CPU sparse elimination with work proportional to the blocks of each range: its setup, `factor` and `solve`
+  visited all the remaining rows of the matrix for every range. On a trajectory with 137k poses and 863 ranges
+  `createSolver` 0.39s -> 0.14s, `factor` 0.30s -> 0.03s, `solve` 0.17s -> 0.025s. Ranges with little data are
+  processed by one thread, and the routine eliminating a row is chosen per row instead of per range: pose graphs
+  factor up to 1.6x faster with one thread (g2o city10000 24ms -> 15ms). On 72 problems (geometric means):
+  `factor` 0.94x the time with one thread, with no problem more than 5% slower
+- `AnalysisFast`: the two descents of the merge search run concurrently (`createSolver` 0.91x the time with 16
+  threads, 0.98x with one), with the same supernodes
 
 ### Symbolic analysis and computation models
 - `Settings::analysis`: how the parameters are merged into supernodes (see [doc/analysis.md](doc/analysis.md)).

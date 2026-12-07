@@ -10,6 +10,7 @@
 #include <queue>
 #include <tuple>
 #include <unordered_map>
+#include "baspacho/baspacho/AnalysisParallel.h"
 #include "baspacho/baspacho/ComputationModel.h"
 #include "baspacho/baspacho/DebugMacros.h"
 #include "baspacho/baspacho/MergeOptimizer.h"
@@ -719,21 +720,29 @@ void EliminationTree::computeMergesOptimized() {
     }
   };
 
-  vector<int64_t> best(numCoarse);
-  double bestCost = 0;
-  bool first = true;
-  for (auto& st : starts) {
+  // the descents from the starting partitions are independent (run in parallel when the analysis
+  // has threads, and the problem is not so small that the tasks cost more than the descents); the
+  // first of the best ones is kept
+  constexpr int64_t kMinParallelDescent = 4096;
+  vector<vector<int64_t>> lumpOf(starts.size());
+  vector<double> cost(starts.size());
+  auto descend = [&](int64_t i) {
     MergeOptimizer o(compMod, in.parent, in.size, in.rows, in.canMerge, in.sparse, in.colBoards);
-    replay(o, st);
+    replay(o, starts[i]);
     o.steepest();
-    if (first || o.total < bestCost) {
-      first = false;
-      bestCost = o.total;
-      for (int64_t a = 0; a < numCoarse; a++) best[a] = o.root(a);
-    }
+    cost[i] = o.total;
+    lumpOf[i].resize(numCoarse);
+    for (int64_t a = 0; a < numCoarse; a++) lumpOf[i][a] = o.root(a);
+  };
+  if (numCoarse >= kMinParallelDescent) {
+    analysisParallelTasks(starts.size(), descend);
+  } else {
+    for (size_t i = 0; i < starts.size(); i++) descend(i);
   }
+  size_t bestStart = std::min_element(cost.begin(), cost.end()) - cost.begin();
+  const vector<int64_t>& best = lumpOf[bestStart];
   starts.clear();
-  optimizedCost = bestCost;
+  optimizedCost = cost[bestStart];
 
   // back to spans: every span merged into the top span of its final lump
   nodeSize = paramSize;

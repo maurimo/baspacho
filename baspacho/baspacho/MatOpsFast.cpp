@@ -8,6 +8,7 @@
 #include <alloca.h>
 #include <dispenso/parallel_for.h>
 #include <chrono>
+#include <mutex>
 #include "baspacho/baspacho/DebugMacros.h"
 #include "baspacho/baspacho/MatOpsCpuBase.h"
 #include "baspacho/baspacho/Utils.h"
@@ -28,6 +29,17 @@ namespace BaSpaCho {
 using namespace std;
 using hrc = chrono::high_resolution_clock;
 using tdelta = chrono::duration<double>;
+
+// sparse elimination ranges with fewer matrix entries are processed by one thread: a problem can
+// have hundreds of small ranges, and waking the threads costs more than the work
+static constexpr int64_t kMinParallelElimEntries = 16384;
+
+static bool elimRangeUsesThreads(const CoalescedBlockMatrixSkel& skel, int64_t lumpsBegin,
+                                 int64_t lumpsEnd) {
+  return skel.chainData[skel.chainColPtr[lumpsEnd]] -
+             skel.chainData[skel.chainColPtr[lumpsBegin]] >=
+         kMinParallelElimEntries;
+}
 
 struct BlasSymbolicCtx : CpuBaseSymbolicCtx {
   BlasSymbolicCtx(const CoalescedBlockMatrixSkel& skel, int numThreads)
@@ -88,7 +100,11 @@ struct BlasNumericCtx : CpuBaseNumericCtx<T> {
     const CoalescedBlockMatrixSkel& skel = sym.skel;
     auto timer = elim.elimStat.instance();
 
-    if (!sym.useThreads) {
+    int64_t numElimRows = elim.rowSpan.size();
+    bool lumpThreads = sym.useThreads && elimRangeUsesThreads(skel, lumpsBegin, lumpsEnd);
+    bool rowThreads = lumpThreads;
+
+    if (!lumpThreads) {
       for (int64_t l = lumpsBegin; l < lumpsEnd; l++) {
         factorLump(skel, data, l);
       }
@@ -102,48 +118,72 @@ struct BlasNumericCtx : CpuBaseNumericCtx<T> {
                              });
     }
 
-    int64_t numElimRows = elim.rowPtr.size() - 1;
-    if (elim.colLump.size() > 3 * (elim.rowPtr.size() - 1)) {
-      int64_t numSpans = skel.spanStart.size() - 1;
-      if (!sym.useThreads) {
-        std::vector<int64_t> spanToChainOffset(numSpans);
-        for (int64_t sRel = 0L; sRel < numElimRows; sRel++) {
+    if (!rowThreads) {
+      // (the offsets are set again by prepareAssemble before they are used by assemble)
+      // (the rows are independent: one loop per routine)
+      int64_t numSparseRows = 0;
+      for (int64_t sRel = 0L; sRel < numElimRows; sRel++) {
+        if (rowUsesChainOffsets(elim, skel, sRel)) {
           eliminateRowChain(elim, skel, data, sRel, spanToChainOffset);
+        } else {
+          numSparseRows++;
         }
-      } else {
-        struct ElimContext {
-          std::vector<int64_t> spanToChainOffset;
-          explicit ElimContext(int64_t numSpans) : spanToChainOffset(numSpans) {}
-        };
-        vector<ElimContext> contexts;
-        dispenso::TaskSet taskSet(sym.threadPool);
-        dispenso::parallel_for(
-            taskSet, contexts, [=]() -> ElimContext { return ElimContext(numSpans); },
-            dispenso::makeChunkedRange(0L, numElimRows, 5L),
-            [&](ElimContext& ctx, int64_t sBegin, int64_t sEnd) {
-              for (int64_t sRel = sBegin; sRel < sEnd; sRel++) {
-                eliminateRowChain(elim, skel, data, sRel, ctx.spanToChainOffset);
-              }
-            });
       }
-    } else {
-      if (!sym.useThreads) {
+      if (numSparseRows > 0) {
         vector<T> reusableTmpBuf;
         for (int64_t sRel = 0L; sRel < numElimRows; sRel++) {
-          eliminateVerySparseRowChain(elim, skel, data, sRel, reusableTmpBuf);
+          if (!rowUsesChainOffsets(elim, skel, sRel)) {
+            eliminateVerySparseRowChain(elim, skel, data, sRel, reusableTmpBuf);
+          }
         }
-      } else {
-        dispenso::TaskSet taskSet(sym.threadPool);
-        vector<vector<T>> contexts;
-        dispenso::parallel_for(
-            taskSet, contexts, [=]() -> vector<T> { return vector<T>(); },
-            dispenso::makeChunkedRange(0L, numElimRows, 5L),
-            [&](vector<T>& reusableTmpBuf, int64_t sBegin, int64_t sEnd) {
-              for (int64_t sRel = sBegin; sRel < sEnd; sRel++) {
-                eliminateVerySparseRowChain(elim, skel, data, sRel, reusableTmpBuf);
-              }
-            });
       }
+    } else {
+      // each thread needs offsets for all the spans: the arrays are kept for the next ranges
+      // and factorizations
+      struct ElimContext {
+        BlasNumericCtx* owner;
+        std::vector<int64_t> spanToChainOffset;
+        std::vector<T> reusableTmpBuf;
+        explicit ElimContext(BlasNumericCtx* owner) : owner(owner) {
+          {
+            std::lock_guard<std::mutex> lock(owner->elimScratchMutex);
+            if (!owner->elimScratch.empty()) {
+              spanToChainOffset = std::move(owner->elimScratch.back());
+              owner->elimScratch.pop_back();
+            }
+          }
+          spanToChainOffset.resize(owner->spanToChainOffset.size());
+        }
+        ElimContext(ElimContext&& other) = default;
+        ~ElimContext() {
+          if (!spanToChainOffset.empty()) {
+            std::lock_guard<std::mutex> lock(owner->elimScratchMutex);
+            owner->elimScratch.push_back(std::move(spanToChainOffset));
+          }
+        }
+      };
+      vector<ElimContext> contexts;
+      dispenso::TaskSet taskSet(sym.threadPool);
+      dispenso::parallel_for(
+          taskSet, contexts, [this]() -> ElimContext { return ElimContext(this); },
+          dispenso::makeChunkedRange(0L, numElimRows, 5L),
+          [&](ElimContext& ctx, int64_t sBegin, int64_t sEnd) {
+            int64_t numSparseRows = 0;
+            for (int64_t sRel = sBegin; sRel < sEnd; sRel++) {
+              if (rowUsesChainOffsets(elim, skel, sRel)) {
+                eliminateRowChain(elim, skel, data, sRel, ctx.spanToChainOffset);
+              } else {
+                numSparseRows++;
+              }
+            }
+            if (numSparseRows > 0) {
+              for (int64_t sRel = sBegin; sRel < sEnd; sRel++) {
+                if (!rowUsesChainOffsets(elim, skel, sRel)) {
+                  eliminateVerySparseRowChain(elim, skel, data, sRel, ctx.reusableTmpBuf);
+                }
+              }
+            }
+          });
     }
   }
 
@@ -229,10 +269,15 @@ struct BlasNumericCtx : CpuBaseNumericCtx<T> {
   using CpuBaseNumericCtx<T>::factorSpan;
   using CpuBaseNumericCtx<T>::eliminateRowChain;
   using CpuBaseNumericCtx<T>::eliminateVerySparseRowChain;
+  using CpuBaseNumericCtx<T>::rowUsesChainOffsets;
   using CpuBaseNumericCtx<T>::stridedMatSub;
 
   using CpuBaseNumericCtx<T>::tempBuffer;
   using CpuBaseNumericCtx<T>::spanToChainOffset;
+
+  // per-thread span-to-chain offsets of doElimination
+  std::mutex elimScratchMutex;
+  std::vector<std::vector<int64_t>> elimScratch;
 
   const BlasSymbolicCtx& sym;
 };
@@ -401,8 +446,11 @@ struct BlasSolveCtx : CpuBaseSolveCtx<T> {
     BASPACHO_CHECK_NOTNULL(pElim);
     const CpuBaseSymElimCtx& elim = *pElim;
     const CoalescedBlockMatrixSkel& skel = sym.skel;
+    int64_t numElimRows = elim.rowSpan.size();
+    bool lumpThreads = sym.useThreads && elimRangeUsesThreads(skel, lumpsBegin, lumpsEnd);
+    bool rowThreads = lumpThreads;
 
-    if (!sym.useThreads) {
+    if (!lumpThreads) {
       for (int64_t lump = lumpsBegin; lump < lumpsEnd; lump++) {
         int64_t lumpStart = skel.lumpStart[lump];
         int64_t lumpSize = skel.lumpStart[lump + 1] - lumpStart;
@@ -433,10 +481,9 @@ struct BlasSolveCtx : CpuBaseSolveCtx<T> {
           });
     }
 
-    if (!sym.useThreads) {
-      int64_t numElimRows = elim.rowPtr.size() - 1;
+    if (!rowThreads) {
       for (int64_t sRel = 0L; sRel < numElimRows; sRel++) {
-        int64_t rowSpan = sRel + elim.spanRowBegin;
+        int64_t rowSpan = elim.rowSpan[sRel];
         int64_t rowSpanStart = skel.spanStart[rowSpan];
         int64_t rowSpanSize = skel.spanStart[rowSpan + 1] - rowSpanStart;
         OuterStridedCMajMatM<T> matQ(C + rowSpanStart, rowSpanSize, nRHS, OuterStride(ldc));
@@ -459,13 +506,12 @@ struct BlasSolveCtx : CpuBaseSolveCtx<T> {
         }
       }
     } else {
-      int64_t numElimRows = elim.rowPtr.size() - 1;
       dispenso::TaskSet taskSet(sym.threadPool);
       dispenso::parallel_for(
           taskSet, dispenso::makeChunkedRange(0L, numElimRows, 5L),
           [&, this](int64_t sBegin, int64_t sEnd) {
             for (int64_t sRel = sBegin; sRel < sEnd; sRel++) {
-              int64_t rowSpan = sRel + elim.spanRowBegin;
+              int64_t rowSpan = elim.rowSpan[sRel];
               int64_t rowSpanStart = skel.spanStart[rowSpan];
               int64_t rowSpanSize = skel.spanStart[rowSpan + 1] - rowSpanStart;
               OuterStridedCMajMatM<T> matQ(C + rowSpanStart, rowSpanSize, nRHS, OuterStride(ldc));
@@ -495,8 +541,9 @@ struct BlasSolveCtx : CpuBaseSolveCtx<T> {
                                  int64_t lumpsBegin, int64_t lumpsEnd, T* C, int64_t ldc) override {
     auto timer = sym.solveSparseLtStat.instance();
     const CoalescedBlockMatrixSkel& skel = sym.skel;
+    bool lumpThreads = sym.useThreads && elimRangeUsesThreads(skel, lumpsBegin, lumpsEnd);
 
-    if (!sym.useThreads) {
+    if (!lumpThreads) {
       for (int64_t lump = lumpsBegin; lump < lumpsEnd; lump++) {
         int64_t lumpStart = skel.lumpStart[lump];
         int64_t lumpSize = skel.lumpStart[lump + 1] - lumpStart;

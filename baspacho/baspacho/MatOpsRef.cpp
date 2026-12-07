@@ -73,9 +73,8 @@ struct SimpleNumericCtx : CpuBaseNumericCtx<T> {
       factorLump(skel, data, l);
     }
 
-    int64_t numElimRows = elim.rowPtr.size() - 1;
-    int64_t numSpans = skel.spanStart.size() - 1;
-    std::vector<int64_t> spanToChainOffset(numSpans);
+    // (the offsets are set again by prepareAssemble before they are used by assemble)
+    int64_t numElimRows = elim.rowSpan.size();
     for (int64_t sRel = 0UL; sRel < numElimRows; sRel++) {
       eliminateRowChain(elim, skel, data, sRel, spanToChainOffset);
     }
@@ -230,9 +229,9 @@ struct SimpleSolveCtx : CpuBaseSolveCtx<T> {
 
     // per-row iterations (like during sparse elimination, using elim data):
     // in this way the outer loop can be parallelized
-    int64_t numElimRows = elim.rowPtr.size() - 1;
+    int64_t numElimRows = elim.rowSpan.size();
     for (int64_t sRel = 0UL; sRel < numElimRows; sRel++) {
-      int64_t rowSpan = sRel + elim.spanRowBegin;
+      int64_t rowSpan = elim.rowSpan[sRel];
       int64_t rowSpanStart = skel.spanStart[rowSpan];
       int64_t rowSpanSize = skel.spanStart[rowSpan + 1] - rowSpanStart;
       OuterStridedCMajMatM<T> matQ(C + rowSpanStart, rowSpanSize, nRHS, OuterStride(ldc));

@@ -49,4 +49,23 @@ void analysisParallelFor(int64_t begin, int64_t end, int64_t chunk, F&& f) {
                          options);
 }
 
+// Calls f(0), ..., f(n - 1), each in its own task if allowed by analysisThreads(), else serially
+// in order. For few long tasks: parallel_for with as many chunks as items runs two items serially
+// (and n items on n - 1 threads)
+template <typename F>
+void analysisParallelTasks(int64_t n, F&& f) {
+  if (analysisThreads() <= 1 || n <= 1) {
+    for (int64_t i = 0; i < n; i++) {
+      f(i);
+    }
+    return;
+  }
+  dispenso::TaskSet taskSet(dispenso::globalThreadPool());
+  for (int64_t i = 1; i < n; i++) {
+    taskSet.schedule([&f, i]() { f(i); });
+  }
+  f(0);
+  taskSet.wait();
+}
+
 }  // end namespace BaSpaCho
