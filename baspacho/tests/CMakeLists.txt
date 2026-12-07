@@ -19,6 +19,7 @@ add_baspacho_test(SolveContextTest SolveContextTest.cpp)
 add_baspacho_test(FactorCheckedTest FactorCheckedTest.cpp)
 add_baspacho_test(ThreadIndependenceTest ThreadIndependenceTest.cpp)
 add_baspacho_test(PartialSolveManyTest PartialSolveManyTest.cpp)
+add_baspacho_test(SelectedInverseTest SelectedInverseTest.cpp)
 
 if(BASPACHO_USE_CUBLAS)
 add_baspacho_test(CudaFactorTest CudaFactorTest.cpp)

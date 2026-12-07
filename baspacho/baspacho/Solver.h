@@ -57,6 +57,45 @@ enum SparseElimSelect {
 };
 
 /**
+ * Options of `Solver::selectedInverse`.
+ */
+struct SelectedInverseOptions {
+  // Accumulate the products with the inverse in double-word arithmetic (double-double for double
+  // data, float-float for float), storing the inverse as hi + lo parts while computing it. Plain
+  // arithmetic reads the rounded entries of the inverse, and an entry that is the small remainder
+  // of large correlated ones (tight parameters coupled to loosely determined ones) loses digits;
+  // compensated accumulation recovers them, at 5x to 10x the time (less where the compiler has a
+  // fused multiply-add of the hardware) and one more scalar per entry.
+  bool compensated = false;
+
+  // If not empty, only the lumps needed for the blocks of these parameters (user indices) are
+  // computed: their lumps and all their ancestors in the elimination tree.
+  std::vector<int64_t> targetParams;
+
+  // Threads used, results are bit-identical for any value. Each call creates its own pool of this
+  // many threads (when more than one): `Settings::numThreads` of the solver is not used.
+  int numThreads = 16;
+
+  // Lumps at least this wide form L_JJ^-1 and their diagonal block of the inverse in place, in the
+  // output, instead of in w x w temporaries (four of them in compensated mode): 9.8 GB each for a
+  // lump 35,000 wide. Narrower lumps keep the temporaries, whose kernels have fewer synchronization
+  // points. The choice depends only on the lump, so results stay bit-identical for any number of
+  // threads; the two kernels round differently.
+  int64_t inPlaceMinWidth = 2048;
+};
+
+/**
+ * Statistics of `Solver::selectedInverse`.
+ */
+struct SelectedInverseStats {
+  int64_t numLumps = 0;              // lumps (supernodes) in the factor
+  int64_t numLumpsInverted = 0;      // lumps computed (the ancestor closure of the targets)
+  int64_t numLevels = 0;             // dependency levels the computed lumps were scheduled in
+  int64_t numLargeLumps = 0;         // lumps whose tiles were spread over the threads
+  int64_t maxRowsBelowDiagonal = 0;  // largest block of rows below a computed lump's diagonal
+};
+
+/**
  * @brief Class solver represents a symbolic decomposition with the operations required to
  * operate on (externally allocated) numeric matrix/vector data.
  *
@@ -269,6 +308,33 @@ class Solver {
   // vector data from spanVectorOffset(spanIndex)
   template <typename T>
   void solveLtFrom(const T* data, int64_t spanIndex, T* vecData, int64_t stride, int nRHS) const;
+
+  /**
+   * Selected inverse (Takahashi / Erisman-Tinney): computes the entries of inv(A) on the sparsity
+   * pattern of the factor L, A = L * L^T, from the factor left by `factor` in `factorData`. The
+   * result is stored in `sigmaData` in the layout of the factor, so `accessor()` reads its blocks
+   * (`isInFactorPattern` tells which blocks are available). `sigmaData` may be `factorData`
+   * (in place), or point to a separate buffer indexed like the factor data: only entries from
+   * `spanMatrixOffset(lumpToSpan[spanToLump[s]])` are read and written, where `s` is the smallest
+   * target span (all entries without targets), so the buffer may be allocated from there.
+   *
+   * Lumps are processed by levels of the elimination tree (a lump only reads the lumps of its
+   * rows below the diagonal), and every entry is computed by one task with a fixed summation
+   * order, so the result is bit-identical for any number of threads. Requires a factor with full
+   * fill (`canFactorUpToSpan() == skel().numSpans()`) and CPU data.
+   *
+   * The factor may come from `factorChecked`, but no lump needed for the requested blocks may
+   * have been set aside: such a lump throws `std::runtime_error` before anything is written.
+   * Parameters set aside outside that ancestor closure do not matter. The remaining factor is
+   * already the one of the system with them held fixed, so the computed blocks are the inverse
+   * blocks of that system.
+   */
+  template <typename T>
+  SelectedInverseStats selectedInverse(const T* factorData, T* sigmaData,
+                                       const SelectedInverseOptions& options = {}) const;
+
+  // whether the blocks (paramA, paramB) and (paramB, paramA) are in the pattern of the factor
+  bool isInFactorPattern(int64_t paramA, int64_t paramB) const;
 
   // order of the factor
   int64_t order() const { return factorSkel.order(); }

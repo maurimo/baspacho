@@ -8,6 +8,7 @@ set(BaSpaCho_sources
     MergeOptimizer.cpp
     MatOpsFast.cpp
     MatOpsRef.cpp
+    SelectedInverse.cpp
     Solver.cpp
     SparseStructure.cpp
     Utils.cpp)

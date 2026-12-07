@@ -27,6 +27,9 @@ target_link_libraries (solve_context_bench ${BASPACHO_LIBRARY} testing)
 add_executable(partial_solve_many_bench PartialSolveManyBench.cpp)
 target_link_libraries (partial_solve_many_bench ${BASPACHO_LIBRARY} testing)
 
+add_executable(selected_inverse_bench SelectedInverseBench.cpp)
+target_link_libraries (selected_inverse_bench ${BASPACHO_LIBRARY} testing)
+
 if(HAVE_CHOLMOD)
   target_link_libraries (BAL_bench ${CHOLMOD_LIBRARIES})
   target_link_libraries (bench ${CHOLMOD_LIBRARIES})
