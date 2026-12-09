@@ -8,6 +8,7 @@
 #pragma once
 
 #include <memory>
+#include <string>
 #include <unordered_set>
 #include "baspacho/baspacho/CoalescedBlockMatrix.h"
 #include "baspacho/baspacho/FactorTimeEstimate.h"
@@ -15,6 +16,47 @@
 #include "baspacho/baspacho/SparseStructure.h"
 
 namespace BaSpaCho {
+
+/**
+ * Options of a checked factorization (`Solver::factorChecked`, `Solver::factorUpToChecked`).
+ * Both options read the matrix data on the host, so they need a CPU backend.
+ */
+struct FactorOptions {
+  // after factoring, look for the first lump whose factor column holds a non-finite value (NaN or
+  // infinity), at the cost of one read of the factored data
+  bool checkFinite = true;
+
+  // before factoring, replace by the identity every diagonal block that is exactly zero and has
+  // no nonzero coupling block (a parameter without any information). The matrix restricted to the
+  // other parameters is unchanged, and so are their entries in the inverse. Disabled by default.
+  bool zeroBlocksToIdentity = false;
+};
+
+/**
+ * Outcome of a checked factorization. Lumps are reported in elimination order, and the first
+ * failing one is reported: later lumps are usually corrupted by the failure. Pivot failures are
+ * reported by the CPU backends only.
+ */
+struct FactorStatus {
+  enum Failure {
+    None,
+    NonPositivePivot,  // dense Cholesky of a lump's diagonal block met a pivot <= 0 (or NaN)
+    NonFinite,         // a lump's factored column holds a NaN or infinity
+  };
+
+  Failure failure = None;
+  int64_t lump = -1;   // first failing lump (supernode), -1 if none
+  int64_t span = -1;   // span (parameter block, in factor order) where the failure was found
+  int64_t param = -1;  // the same parameter block, as index in the user's parameter order
+  // index in the lump of the failing pivot's row, or of the first non-finite entry's column
+  int64_t rowInLump = -1;
+  int64_t numZeroBlocksSetToIdentity = 0;  // see `FactorOptions::zeroBlocksToIdentity`
+
+  bool ok() const { return failure == None; }
+
+  // human-readable summary
+  std::string toString() const;
+};
 
 /**
  * @brief Class solver represents a symbolic decomposition with the operations required to
@@ -63,6 +105,18 @@ class Solver {
   // factor the data stored in the factor
   template <typename T>
   void factor(T* data, bool verbose = false) const;
+
+  // factor, reporting the first lump whose diagonal block is not positive definite or whose factor
+  // is not finite (see `FactorOptions`, `FactorStatus`). Gives the same factor as `factor` when the
+  // options change no input data. Data must be on the CPU.
+  template <typename T>
+  FactorStatus factorChecked(T* data, const FactorOptions& options = {}) const;
+
+  // same as `factorChecked`, for the partial factor `factorUpTo`. With `zeroBlocksToIdentity`,
+  // only spans before `spanIndex` are considered.
+  template <typename T>
+  FactorStatus factorUpToChecked(T* data, int64_t spanIndex,
+                                 const FactorOptions& options = {}) const;
 
   // solve in place with LLt (vector must be permuted)
   template <typename T>
@@ -199,6 +253,12 @@ class Solver {
   template <typename T>
   void factorLump(NumericCtx<T>& numCtx, T* data, int64_t lump) const;
 
+  // first pivot failure met while factoring (lump and row in lump)
+  struct PivotFailure {
+    int64_t lump = -1;
+    int64_t row = -1;
+  };
+
   template <typename T>
   void eliminateBoard(NumericCtx<T>& numCtx, T* data, int64_t ptr) const;
 
@@ -208,6 +268,16 @@ class Solver {
 
   // largest number of rows below the diagonal block of the lumps in [lumpBegin, lumpEnd)
   int64_t maxRowsBelowDiag(int64_t lumpBegin, int64_t lumpEnd) const;
+
+  template <typename T>
+  void internalFactorRange(NumericCtx<T>& numCtx, T* data, int64_t startSpanIndex,
+                           int64_t endSpanIndex, bool verbose, PivotFailure* denseFailure) const;
+
+  template <typename T>
+  int64_t setZeroUncoupledDiagBlocksToIdentity(T* data, int64_t spanEnd) const;
+
+  // span of row `rowInLump` of `lump`
+  int64_t spanOfLumpRow(int64_t lump, int64_t rowInLump) const;
 
   template <typename T>
   void internalSolveLRange(SolveCtx<T>& slvCtx, const T* data, int64_t startSpanIndex,

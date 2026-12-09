@@ -10,6 +10,7 @@
 #include <dispenso/parallel_for.h>
 #include <algorithm>
 #include <limits>
+#include <mutex>
 #include <vector>
 #include "baspacho/baspacho/AnalysisParallel.h"
 #include "baspacho/baspacho/MatOps.h"
@@ -197,9 +198,25 @@ struct CpuBaseNumericCtx : NumericCtx<T> {
     }
 
     Eigen::Map<MatRMaj<T>> matA(data + offA, n, n);
-    Eigen::LLT<Eigen::Ref<MatRMaj<T>>> llt(matA);
-    if (llt.info() != Eigen::Success) {
+    this->potrfFailedRow = lltInPlace(matA);
+    if (this->potrfFailedRow >= 0) {
       markFailedFactor(data + offA, n * n);
+    }
+  }
+
+  // in-place Cholesky (lower half) as done by Eigen::LLT, returns the row of the first
+  // non-positive pivot or -1
+  template <typename Mat>
+  static inline int64_t lltInPlace(Mat& mat) {
+    return Eigen::internal::llt_inplace<T, Eigen::Lower>::blocked(mat);
+  }
+
+  // keeps the lowest lump of a sparse elimination whose diagonal block failed (thread safe)
+  void recordElimFailure(int64_t lump, int64_t row) {
+    std::lock_guard<std::mutex> lock(elimFailureMutex);
+    if (this->elimFailedLump < 0 || lump < this->elimFailedLump) {
+      this->elimFailedLump = lump;
+      this->elimFailedRow = row;
     }
   }
 
@@ -234,7 +251,8 @@ struct CpuBaseNumericCtx : NumericCtx<T> {
   // helper for elimination, does
   // 1. potrf on diagonal block corresponding to a supernode (lump), and
   // 2. trsm on all rows below
-  static inline void factorLump(const CoalescedBlockMatrixSkel& skel, T* data, int64_t lump) {
+  // returns the row of the first non-positive pivot in the diagonal block, or -1
+  static inline int64_t factorLump(const CoalescedBlockMatrixSkel& skel, T* data, int64_t lump) {
     int64_t lumpStart = skel.lumpStart[lump];
     int64_t lumpSize = skel.lumpStart[lump + 1] - lumpStart;
     int64_t colStart = skel.chainColPtr[lump];
@@ -242,11 +260,9 @@ struct CpuBaseNumericCtx : NumericCtx<T> {
 
     // in-place lower diag cholesky dec on diagonal block
     Eigen::Map<MatRMaj<T>> diagBlock(data + dataPtr, lumpSize, lumpSize);
-    {
-      Eigen::LLT<Eigen::Ref<MatRMaj<T>>> llt(diagBlock);
-      if (llt.info() != Eigen::Success) {
-        diagBlock.setConstant(std::numeric_limits<T>::quiet_NaN());  // see markFailedFactor
-      }
+    int64_t failedRow = lltInPlace(diagBlock);
+    if (failedRow >= 0) {
+      diagBlock.setConstant(std::numeric_limits<T>::quiet_NaN());  // see markFailedFactor
     }
 
     int64_t gatheredStart = skel.boardColPtr[lump];
@@ -261,6 +277,7 @@ struct CpuBaseNumericCtx : NumericCtx<T> {
     diagBlock.template triangularView<Eigen::Lower>()
         .transpose()
         .template solveInPlace<Eigen::OnTheRight>(belowDiagBlock);
+    return failedRow;
   }
 
   static inline void factorSpan(const CoalescedBlockMatrixSkel& skel, T* data, int64_t span) {
@@ -473,6 +490,7 @@ struct CpuBaseNumericCtx : NumericCtx<T> {
   const CpuBaseSymbolicCtx& sym;
   std::vector<T> tempBuffer;
   std::vector<int64_t> spanToChainOffset;
+  std::mutex elimFailureMutex;
 };
 
 template <typename T>

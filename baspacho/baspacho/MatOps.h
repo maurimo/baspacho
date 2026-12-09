@@ -134,6 +134,13 @@ struct NumericCtx : NumericCtxBase {
   // dense Cholesky on dense row-major matrix A (in place)
   virtual void potrf(int64_t n, T* data, int64_t offA) = 0;
 
+  // Pivot failures, recorded by backends that support it (CPU backends). `potrf` sets
+  // `potrfFailedRow` to the row of the first non-positive pivot of its block (-1 if none), and
+  // `doElimination` keeps the lowest lump whose diagonal block failed, with the failing row.
+  int64_t potrfFailedRow = -1;
+  int64_t elimFailedLump = -1;
+  int64_t elimFailedRow = -1;
+
   // solve: X * A.lowerHalf().transpose() = B (in place, B becomes X)
   virtual void trsm(int64_t n, int64_t k, T* data, int64_t offA, int64_t offB) = 0;
 

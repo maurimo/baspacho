@@ -9,8 +9,11 @@
 #include "baspacho/baspacho/Solver.h"
 #include <dispenso/parallel_for.h>
 #include <Eigen/Eigenvalues>
+#include <algorithm>
+#include <cmath>
 #include <iostream>
 #include <numeric>
+#include <sstream>
 #include "baspacho/baspacho/ComputationModel.h"
 #include "baspacho/baspacho/DebugMacros.h"
 #include "baspacho/baspacho/EliminationTree.h"
@@ -54,6 +57,10 @@ struct AnalysisTimer {
   std::vector<std::pair<const char*, double>> phases;
 };
 }  // namespace
+
+template <typename T>
+using StridedMatRMaj = Eigen::Map<Eigen::Matrix<T, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>,
+                                  0, Eigen::OuterStride<>>;
 
 Solver::Solver(CoalescedBlockMatrixSkel&& factorSkel_, std::vector<int64_t>&& sparseElimRanges_,
                std::vector<int64_t>&& permutation_, OpsPtr&& ops_, int64_t canFactorUpTo_)
@@ -238,6 +245,14 @@ void Solver::internalFactorRange(T* data, int64_t startSpanIndex, int64_t endSpa
   if (isEmptyBatch(data)) {
     return;  // batch of size 0, nothing to do
   }
+  NumericCtxPtr<T> numCtx = symCtx->createNumericCtx<T>(maxElimTempSize, data);
+  internalFactorRange(*numCtx, data, startSpanIndex, endSpanIndex, verbose, nullptr);
+}
+
+template <typename T>
+void Solver::internalFactorRange(NumericCtx<T>& numCtx, T* data, int64_t startSpanIndex,
+                                 int64_t endSpanIndex, bool verbose,
+                                 PivotFailure* denseFailure) const {
   BASPACHO_CHECK_GE(startSpanIndex, 0);
   BASPACHO_CHECK_LE(startSpanIndex, endSpanIndex);
   BASPACHO_CHECK_LT(endSpanIndex, (int64_t)factorSkel.spanOffsetInLump.size());
@@ -247,12 +262,10 @@ void Solver::internalFactorRange(T* data, int64_t startSpanIndex, int64_t endSpa
   int64_t startLump = factorSkel.spanToLump[startSpanIndex];
   int64_t upToLump = factorSkel.spanToLump[endSpanIndex];
 
-  NumericCtxPtr<T> numCtx = symCtx->createNumericCtx<T>(maxElimTempSize, data);
-
   for (int64_t l = 0; l + 1 < (int64_t)sparseElimRanges.size(); l++) {
     if (sparseElimRanges[l + 1] > upToLump) {
       BASPACHO_CHECK_EQ(sparseElimRanges[l], upToLump);
-      numCtx->finish();
+      numCtx.finish();
       return;
     } else if (startLump > sparseElimRanges[l]) {
       BASPACHO_CHECK_GE(startLump, sparseElimRanges[l + 1]);
@@ -262,7 +275,7 @@ void Solver::internalFactorRange(T* data, int64_t startSpanIndex, int64_t endSpa
       std::cout << "Elim set: " << l << " (" << sparseElimRanges[l] << ".."
                 << sparseElimRanges[l + 1] << ")" << std::endl;
     }
-    numCtx->doElimination(*elimCtxs[l], data, sparseElimRanges[l], sparseElimRanges[l + 1]);
+    numCtx.doElimination(*elimCtxs[l], data, sparseElimRanges[l], sparseElimRanges[l + 1]);
   }
 
   int64_t denseOpsFromLump = sparseElimRanges.empty() ? 0 : sparseElimRanges.back();
@@ -272,7 +285,7 @@ void Solver::internalFactorRange(T* data, int64_t startSpanIndex, int64_t endSpa
 
   for (int64_t l = std::max(startLump, denseOpsFromLump);
        l < (int64_t)factorSkel.chainColPtr.size() - 1; l++) {
-    numCtx->prepareAssemble(l);
+    numCtx.prepareAssemble(l);
 
     //  iterate over columns having a non-trivial a-block
     for (int64_t rPtr = startElimRowPtr[l - denseOpsFromLump],
@@ -284,15 +297,166 @@ void Solver::internalFactorRange(T* data, int64_t startSpanIndex, int64_t endSpa
       } else if (origLump < startLump) {
         continue;
       }
-      eliminateBoard(*numCtx, data, rPtr);
+      eliminateBoard(numCtx, data, rPtr);
     }
 
     if (l < upToLump) {
-      factorLump(*numCtx, data, l);
+      factorLump(numCtx, data, l);
+      if (denseFailure && denseFailure->lump < 0 && numCtx.potrfFailedRow >= 0) {
+        denseFailure->lump = l;
+        denseFailure->row = numCtx.potrfFailedRow;
+      }
     }
   }
 
-  numCtx->finish();
+  numCtx.finish();
+}
+
+int64_t Solver::spanOfLumpRow(int64_t lump, int64_t rowInLump) const {
+  int64_t row = factorSkel.lumpStart[lump] + rowInLump;
+  int64_t span = factorSkel.lumpToSpan[lump];
+  while (factorSkel.spanStart[span + 1] <= row) {
+    span++;
+  }
+  return span;
+}
+
+template <typename T>
+int64_t Solver::setZeroUncoupledDiagBlocksToIdentity(T* data, int64_t spanEnd) const {
+  const CoalescedBlockMatrixSkel& skel = factorSkel;
+  auto isZero = [](auto&& block) { return (block.array() == T(0)).all(); };
+
+  // candidates: spans before `spanEnd` with an exactly zero diagonal block (lower half, as read)
+  vector<char> candidate(spanEnd, 0);
+  int64_t numCandidates = 0;
+  for (int64_t s = 0; s < spanEnd; s++) {
+    int64_t lump = skel.spanToLump[s];
+    int64_t lumpSize = skel.lumpStart[lump + 1] - skel.lumpStart[lump];
+    int64_t spanSize = skel.spanStart[s + 1] - skel.spanStart[s];
+    int64_t chain = skel.chainColPtr[lump] + (s - skel.lumpToSpan[lump]);
+    StridedMatRMaj<T> diag(data + skel.chainData[chain] + skel.spanOffsetInLump[s], spanSize,
+                           spanSize, Eigen::OuterStride<>(lumpSize));
+    if (isZero(diag.template triangularView<Eigen::Lower>().toDenseMatrix())) {
+      candidate[s] = 1;
+      numCandidates++;
+    }
+  }
+  if (numCandidates == 0) {
+    return 0;
+  }
+
+  // drop candidates having a nonzero coupling block (in the lower half: row span > col span)
+  auto dropIfCoupled = [&](int64_t a, int64_t b, auto&& block) {
+    bool isCandA = a < spanEnd && candidate[a];
+    bool isCandB = b < spanEnd && candidate[b];
+    if ((isCandA || isCandB) && !isZero(block)) {
+      numCandidates -= (isCandA ? 1 : 0) + (isCandB ? 1 : 0);
+      if (isCandA) {
+        candidate[a] = 0;
+      }
+      if (isCandB) {
+        candidate[b] = 0;
+      }
+    }
+  };
+  for (int64_t lump = 0; lump < skel.numLumps(); lump++) {
+    int64_t lumpSize = skel.lumpStart[lump + 1] - skel.lumpStart[lump];
+    for (int64_t c = skel.chainColPtr[lump]; c < skel.chainColPtr[lump + 1]; c++) {
+      int64_t r = skel.chainRowSpan[c];
+      int64_t rSize = skel.spanStart[r + 1] - skel.spanStart[r];
+      for (int64_t col = skel.lumpToSpan[lump]; col < skel.lumpToSpan[lump + 1] && col < r; col++) {
+        int64_t colSize = skel.spanStart[col + 1] - skel.spanStart[col];
+        StridedMatRMaj<T> block(data + skel.chainData[c] + skel.spanOffsetInLump[col], rSize,
+                                colSize, Eigen::OuterStride<>(lumpSize));
+        dropIfCoupled(r, col, block);
+      }
+    }
+  }
+
+  for (int64_t s = 0; s < spanEnd; s++) {
+    if (candidate[s]) {
+      int64_t lump = skel.spanToLump[s];
+      int64_t lumpSize = skel.lumpStart[lump + 1] - skel.lumpStart[lump];
+      int64_t spanSize = skel.spanStart[s + 1] - skel.spanStart[s];
+      int64_t chain = skel.chainColPtr[lump] + (s - skel.lumpToSpan[lump]);
+      StridedMatRMaj<T>(data + skel.chainData[chain] + skel.spanOffsetInLump[s], spanSize, spanSize,
+                        Eigen::OuterStride<>(lumpSize))
+          .setIdentity();
+    }
+  }
+  return numCandidates;
+}
+
+template <typename T>
+FactorStatus Solver::factorChecked(T* data, const FactorOptions& options) const {
+  return factorUpToChecked(data, factorSkel.numSpans(), options);
+}
+
+template <typename T>
+FactorStatus Solver::factorUpToChecked(T* data, int64_t spanIndex,
+                                       const FactorOptions& options) const {
+  FactorStatus status;
+  if (options.zeroBlocksToIdentity) {
+    status.numZeroBlocksSetToIdentity = setZeroUncoupledDiagBlocksToIdentity(data, spanIndex);
+  }
+
+  NumericCtxPtr<T> numCtx = symCtx->createNumericCtx<T>(maxElimTempSize, data);
+  PivotFailure denseFailure;
+  internalFactorRange(*numCtx, data, 0, spanIndex, false, &denseFailure);
+
+  // sparse elimination ranges come before the dense lumps
+  if (numCtx->elimFailedLump >= 0) {
+    status.failure = FactorStatus::NonPositivePivot;
+    status.lump = numCtx->elimFailedLump;
+    status.rowInLump = numCtx->elimFailedRow;
+  } else if (denseFailure.lump >= 0) {
+    status.failure = FactorStatus::NonPositivePivot;
+    status.lump = denseFailure.lump;
+    status.rowInLump = denseFailure.row;
+  }
+
+  if (options.checkFinite) {
+    int64_t upToLump = factorSkel.spanToLump[spanIndex];
+    int64_t lumpEnd = status.lump >= 0 ? status.lump + 1 : upToLump;
+    for (int64_t l = 0; l < lumpEnd; l++) {
+      int64_t lumpSize = factorSkel.lumpStart[l + 1] - factorSkel.lumpStart[l];
+      int64_t begin = factorSkel.chainData[factorSkel.chainColPtr[l]];
+      int64_t end = factorSkel.chainData[factorSkel.chainColPtr[l + 1]];
+      const T* firstNonFinite =
+          std::find_if(data + begin, data + end, [](T x) { return !std::isfinite(x); });
+      if (firstNonFinite == data + end) {
+        continue;
+      }
+      // a pivot failure found in the same lump is the more specific diagnosis
+      if (l < status.lump || status.lump < 0) {
+        status.failure = FactorStatus::NonFinite;
+        status.lump = l;
+        status.rowInLump = (firstNonFinite - (data + begin)) % lumpSize;
+      }
+      break;
+    }
+  }
+
+  if (status.lump >= 0) {
+    status.span = spanOfLumpRow(status.lump, status.rowInLump);
+    status.param =
+        std::find(permutation.begin(), permutation.end(), status.span) - permutation.begin();
+  }
+  return status;
+}
+
+std::string FactorStatus::toString() const {
+  std::stringstream ss;
+  if (failure == None) {
+    ss << "factorization ok";
+  } else {
+    ss << (failure == NonPositivePivot ? "non-positive pivot" : "non-finite factor") << " in lump "
+       << lump << " (row " << rowInLump << "), span " << span << ", parameter " << param;
+  }
+  if (numZeroBlocksSetToIdentity > 0) {
+    ss << "; " << numZeroBlocksSetToIdentity << " zero uncoupled diagonal blocks set to identity";
+  }
+  return ss.str();
 }
 
 template <typename T>
@@ -673,6 +837,13 @@ template void Solver::solveLt<vector<double*>>(const vector<double*>* matData,
 template void Solver::solveLt<vector<float*>>(const vector<float*>* matData,
                                               vector<float*>* vecData, int64_t stride,
                                               int nRHS) const;
+template FactorStatus Solver::factorChecked<double>(double* data,
+                                                    const FactorOptions& options) const;
+template FactorStatus Solver::factorChecked<float>(float* data, const FactorOptions& options) const;
+template FactorStatus Solver::factorUpToChecked<double>(double* data, int64_t spanIndex,
+                                                        const FactorOptions& options) const;
+template FactorStatus Solver::factorUpToChecked<float>(float* data, int64_t spanIndex,
+                                                       const FactorOptions& options) const;
 template void Solver::factorUpTo<double>(double* data, int64_t spanIndex, bool verbose) const;
 template void Solver::factorUpTo<float>(float* data, int64_t spanIndex, bool verbose) const;
 template void Solver::factorUpTo<vector<double*>>(vector<double*>* data, int64_t spanIndex,

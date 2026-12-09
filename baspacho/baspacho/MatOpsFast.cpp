@@ -102,14 +102,20 @@ struct BlasNumericCtx : CpuBaseNumericCtx<T> {
 
     if (!lumpThreads) {
       for (int64_t l = lumpsBegin; l < lumpsEnd; l++) {
-        factorLump(skel, data, l);
+        int64_t failedRow = factorLump(skel, data, l);
+        if (failedRow >= 0) {
+          this->recordElimFailure(l, failedRow);
+        }
       }
     } else {
       dispenso::TaskSet taskSet(sym.threadPool);
       dispenso::parallel_for(taskSet, dispenso::makeChunkedRange(lumpsBegin, lumpsEnd, 5L),
                              [&](int64_t lBegin, int64_t lEnd) {
                                for (int64_t l = lBegin; l < lEnd; l++) {
-                                 factorLump(skel, data, l);
+                                 int64_t failedRow = factorLump(skel, data, l);
+                                 if (failedRow >= 0) {
+                                   this->recordElimFailure(l, failedRow);
+                                 }
                                }
                              });
     }
@@ -270,6 +276,7 @@ struct BlasNumericCtx : CpuBaseNumericCtx<T> {
 
   using CpuBaseNumericCtx<T>::tempBuffer;
   using CpuBaseNumericCtx<T>::spanToChainOffset;
+  using NumericCtx<T>::potrfFailedRow;
 
   // per-thread span-to-chain offsets of doElimination, reused by the ranges of a factorization
   std::mutex elimScratchMutex;
@@ -286,7 +293,9 @@ void BlasNumericCtx<double>::potrf(int64_t n, double* data, int64_t offA) {
     sym.potrfBiggestN = std::max(sym.potrfBiggestN, n);
   }
 
-  if (LAPACKE_dpotrf(LAPACK_COL_MAJOR, 'U', n, data + offA, n) != 0) {
+  BLAS_INT info = LAPACKE_dpotrf(LAPACK_COL_MAJOR, 'U', n, data + offA, n);
+  potrfFailedRow = info > 0 ? info - 1 : -1;
+  if (info != 0) {
     markFailedFactor(data + offA, n * n);
   }
 }
@@ -298,7 +307,9 @@ void BlasNumericCtx<float>::potrf(int64_t n, float* data, int64_t offA) {
     sym.potrfBiggestN = std::max(sym.potrfBiggestN, n);
   }
 
-  if (LAPACKE_spotrf(LAPACK_COL_MAJOR, 'U', n, data + offA, n) != 0) {
+  BLAS_INT info = LAPACKE_spotrf(LAPACK_COL_MAJOR, 'U', n, data + offA, n);
+  potrfFailedRow = info > 0 ? info - 1 : -1;
+  if (info != 0) {
     markFailedFactor(data + offA, n * n);
   }
 }

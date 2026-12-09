@@ -70,7 +70,10 @@ struct SimpleNumericCtx : CpuBaseNumericCtx<T> {
     const CoalescedBlockMatrixSkel& skel = sym.skel;
 
     for (int64_t l = lumpsBegin; l < lumpsEnd; l++) {
-      factorLump(skel, data, l);
+      int64_t failedRow = factorLump(skel, data, l);
+      if (failedRow >= 0) {
+        this->recordElimFailure(l, failedRow);
+      }
     }
 
     // (the offsets are set again by prepareAssemble before they are used by assemble)
