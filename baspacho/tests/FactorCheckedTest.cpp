@@ -345,11 +345,12 @@ TEST(FactorChecked, NoPermutation) {
   EXPECT_EQ(solver.sparseElimParams()[59], 59);
 }
 
-// A problem large enough for the sparse elimination and its solves to run on several threads:
+// A problem large enough for the sparse elimination, its solves and the reading of the report to
+// run on several threads:
 // same factor, report and solution with any number of threads (the lumps of a range are
 // independent), and as the reference backend up to rounding
 TEST(FactorChecked, ManyThreads) {
-  int64_t numPoints = 4000, numCams = 24, n = numPoints + numCams;
+  int64_t numPoints = 20000, numCams = 24, n = numPoints + numCams;
   vector<set<int64_t>> columns(n);
   for (int64_t i = 0; i < n; i++) {
     columns[i].insert(i);

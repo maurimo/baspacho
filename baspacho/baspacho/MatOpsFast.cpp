@@ -7,6 +7,7 @@
 
 #include <alloca.h>
 #include <dispenso/parallel_for.h>
+#include <atomic>
 #include <chrono>
 #include <mutex>
 #include "baspacho/baspacho/DebugMacros.h"
@@ -29,6 +30,9 @@ namespace BaSpaCho {
 using namespace std;
 using hrc = chrono::high_resolution_clock;
 using tdelta = chrono::duration<double>;
+
+// the states of fewer lumps than this are read by one thread (see lumpStatus)
+static constexpr int64_t kMinParallelStatusLumps = 16384;
 
 static bool elimRangeUsesThreads(const CoalescedBlockMatrixSkel& skel, int64_t lumpsBegin,
                                  int64_t lumpsEnd) {
@@ -101,17 +105,25 @@ struct BlasNumericCtx : CpuBaseNumericCtx<T> {
     bool rowThreads = lumpThreads;
 
     if (!lumpThreads) {
+      bool anySetAside = false;
       for (int64_t l = lumpsBegin; l < lumpsEnd; l++) {
-        factorLump(skel, data, l, setAside);
+        anySetAside |= factorLump(skel, data, l, setAside);
       }
+      this->eliminatedLumps(data, lumpsBegin, lumpsEnd, anySetAside);
     } else {
+      std::atomic<bool> anySetAside(false);
       dispenso::TaskSet taskSet(sym.threadPool);
       dispenso::parallel_for(taskSet, dispenso::makeChunkedRange(lumpsBegin, lumpsEnd, 5L),
                              [&](int64_t lBegin, int64_t lEnd) {
+                               bool chunkSetAside = false;
                                for (int64_t l = lBegin; l < lEnd; l++) {
-                                 factorLump(skel, data, l, setAside);
+                                 chunkSetAside |= factorLump(skel, data, l, setAside);
+                               }
+                               if (chunkSetAside) {
+                                 anySetAside.store(true, std::memory_order_relaxed);
                                }
                              });
+      this->eliminatedLumps(data, lumpsBegin, lumpsEnd, anySetAside.load());
     }
 
     if (!rowThreads) {
@@ -261,7 +273,25 @@ struct BlasNumericCtx : CpuBaseNumericCtx<T> {
     }
   }
 
+  // (a factor with parameters set aside, or one read back later, is read with many threads)
+  virtual void readLumpStatus(const T* data, int64_t lumpsBegin, int64_t lumpsEnd,
+                              uint8_t* status) override {
+    const CoalescedBlockMatrixSkel& skel = sym.skel;
+    if (!sym.useThreads || lumpsEnd - lumpsBegin < kMinParallelStatusLumps) {
+      CpuBaseNumericCtx<T>::readLumpStatus(data, lumpsBegin, lumpsEnd, status);
+      return;
+    }
+    dispenso::TaskSet taskSet(sym.threadPool);
+    dispenso::parallel_for(taskSet, dispenso::makeChunkedRange(lumpsBegin, lumpsEnd, 1024L),
+                           [&](int64_t lBegin, int64_t lEnd) {
+                             for (int64_t l = lBegin; l < lEnd; l++) {
+                               status[l - lumpsBegin] = lumpStatusOf(skel, data, l);
+                             }
+                           });
+  }
+
   using CpuBaseNumericCtx<T>::factorLump;
+  using CpuBaseNumericCtx<T>::lumpStatusOf;
   using CpuBaseNumericCtx<T>::factorSpan;
   using CpuBaseNumericCtx<T>::eliminateRowChain;
   using CpuBaseNumericCtx<T>::eliminateVerySparseRowChain;

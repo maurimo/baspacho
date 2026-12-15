@@ -69,9 +69,11 @@ struct SimpleNumericCtx : CpuBaseNumericCtx<T> {
     auto timer = elim.elimStat.instance();
     const CoalescedBlockMatrixSkel& skel = sym.skel;
 
+    bool anySetAside = false;
     for (int64_t l = lumpsBegin; l < lumpsEnd; l++) {
-      factorLump(skel, data, l, setAside);
+      anySetAside |= factorLump(skel, data, l, setAside);
     }
+    this->eliminatedLumps(data, lumpsBegin, lumpsEnd, anySetAside);
 
     // (the offsets are set again by prepareAssemble before they are used by assemble)
     int64_t numElimRows = elim.rowSpan.size();

@@ -41,6 +41,8 @@ the cases where the supernodal algorithm would not perform well, so that a diffe
 multiplication for the benefit of iterative methods such as preconditioned conjugate gradient.
 * **Partial factor/solve,** allowing to easily compute marginal probability distributions, and allowing
 mixed solvers to use an iterative method on the result of a partial Cholesky factorization.
+* **Checked factorization,** which sets aside the parameters of a sparse elimination set that can't be
+eliminated (eg. degenerate points in bundle adjustment) instead of failing, and reports them.
 
 ## Requirements:
 
@@ -277,7 +279,17 @@ the library will work best when the parameter blocks have sizes 1 to 12 (in a fa
 have many parameter blocks of the same type).
 * **Matrices that are not positive definite**: the factorization doesn't throw, the failed diagonal
 block (and what depends on it) is NaN in the factor on all the backends, so it can be detected (eg. with
-`std::isfinite` on the factor) to retry with more damping.
+`std::isfinite` on the factor) to retry with more damping. `Solver::factorReport` tells which supernode
+failed, with its parameters.
+* **Checked factorization**: `Solver::factorChecked` is the alternative for optimization problems, where
+a few degenerate parameters should not spoil a step. A parameter of a "sparse elimination" set (a point,
+in bundle adjustment) whose block is not positive definite (or not finite) is set aside: the factor is the
+one of the problem where that parameter is held fixed, the solves write zero for it, and the returned
+`FactorReport` lists the parameters set aside (and the supernode that failed after the sparse elimination
+sets, if any, in which case the factor can't be used). The record is kept in the factor, where the block
+of a parameter set aside is zero, so it can be read back at any time with `Solver::factorReport` and
+`Solver::sparseElimParams` (parameters eliminated or set aside). Nothing changes in `factor`, and when no
+parameter fails the checked factorization takes the same time.
 * **Threads**: `Settings::numThreads` limits the threads used by the symbolic analysis in `createSolver`
 and by the CPU factorization (`BackendFast`); with 1 no thread pool is started.
 * **GPU determinism**: assuming BLAS is deterministic, BaSpaCho will be 100% deterministic on the CPU, but
