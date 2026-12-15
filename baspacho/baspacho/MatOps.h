@@ -8,7 +8,9 @@
 #pragma once
 
 #include <cxxabi.h>
+#include <cstdint>
 #include <memory>
+#include <stdexcept>
 #include <typeindex>
 #include "baspacho/baspacho/CoalescedBlockMatrix.h"
 
@@ -60,6 +62,22 @@ struct NumericCtxBase {
   // (eg. waits for the GPU) and reports its errors by throwing. The destructor must not throw,
   // so errors detected there could only be logged
   virtual void finish() {}
+
+  // Makes `doElimination` set aside the lumps whose diagonal block is not positive definite (or
+  // not finite), instead of leaving NaN there: the diagonal block of such a lump and the blocks
+  // below it are set to zero, so that the lump contributes nothing to the lumps eliminated after
+  // it. A zero in the first entry of the diagonal block is the mark of a lump set aside, which
+  // `sparseElimSolveL`/`sparseElimSolveLt` solve by writing zero (see Solver::factorChecked).
+  virtual void setAsideFailedLumps() {
+    throw std::runtime_error("checked factorization: not supported by this backend");
+  }
+};
+
+// state of a factored lump, as told by the diagonal of its diagonal block (NumericCtx::lumpStatus)
+enum LumpStatus : uint8_t {
+  LumpOk = 0,        // all entries positive and finite
+  LumpSetAside = 1,  // the first entry is zero (the mark of a lump set aside)
+  LumpFailed = 2,    // an entry is not positive or not finite
 };
 
 struct SolveCtxBase {
@@ -144,6 +162,13 @@ struct NumericCtx : NumericCtxBase {
 
   virtual void assemble(T* data, int64_t rectRowBegin, int64_t dstStride, int64_t srcColDataOffset,
                         int64_t srcRectWidth, int64_t numBlockRows, int64_t numBlockCols) = 0;
+
+  // Reads the state of the factored lumps in [lumpsBegin, lumpsEnd) from the diagonals of their
+  // diagonal blocks: writes one `LumpStatus` per lump, for one matrix of a batch after the other
+  virtual void lumpStatus(const T* /*data*/, int64_t /*lumpsBegin*/, int64_t /*lumpsEnd*/,
+                          uint8_t* /*status*/) {
+    throw std::runtime_error("factor report: not supported by this backend");
+  }
 };
 
 // methods (and possibly context) for solve operations

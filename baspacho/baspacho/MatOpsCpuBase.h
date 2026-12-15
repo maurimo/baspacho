@@ -13,6 +13,7 @@
 #include <vector>
 #include "baspacho/baspacho/AnalysisParallel.h"
 #include "baspacho/baspacho/MatOps.h"
+#include "baspacho/baspacho/MathUtils.h"
 #include "baspacho/baspacho/Utils.h"
 
 #if defined(__GNUC__) || defined(__clang__)
@@ -203,6 +204,18 @@ struct CpuBaseNumericCtx : NumericCtx<T> {
     }
   }
 
+  virtual void setAsideFailedLumps() override { setAside = true; }
+
+  virtual void lumpStatus(const T* data, int64_t lumpsBegin, int64_t lumpsEnd,
+                          uint8_t* status) override {
+    const CoalescedBlockMatrixSkel& skel = sym.skel;
+    for (int64_t l = lumpsBegin; l < lumpsEnd; l++) {
+      int64_t lumpSize = skel.lumpStart[l + 1] - skel.lumpStart[l];
+      const T* diagBlock = data + skel.chainData[skel.chainColPtr[l]];
+      status[l - lumpsBegin] = factoredDiagStatus(diagBlock, lumpSize, lumpSize);
+    }
+  }
+
   virtual void trsm(int64_t n, int64_t k, T* data, int64_t offA, int64_t offB) override {
     auto timer = sym.trsmStat.instance(sizeof(T), n, k);
 
@@ -234,20 +247,14 @@ struct CpuBaseNumericCtx : NumericCtx<T> {
   // helper for elimination, does
   // 1. potrf on diagonal block corresponding to a supernode (lump), and
   // 2. trsm on all rows below
-  static inline void factorLump(const CoalescedBlockMatrixSkel& skel, T* data, int64_t lump) {
+  // With `setAside`, a lump whose diagonal block is not positive definite or not finite is set
+  // aside (see NumericCtxBase::setAsideFailedLumps): its column becomes zero.
+  static inline void factorLump(const CoalescedBlockMatrixSkel& skel, T* data, int64_t lump,
+                                bool setAside = false) {
     int64_t lumpStart = skel.lumpStart[lump];
     int64_t lumpSize = skel.lumpStart[lump + 1] - lumpStart;
     int64_t colStart = skel.chainColPtr[lump];
     int64_t dataPtr = skel.chainData[colStart];
-
-    // in-place lower diag cholesky dec on diagonal block
-    Eigen::Map<MatRMaj<T>> diagBlock(data + dataPtr, lumpSize, lumpSize);
-    {
-      Eigen::LLT<Eigen::Ref<MatRMaj<T>>> llt(diagBlock);
-      if (llt.info() != Eigen::Success) {
-        diagBlock.setConstant(std::numeric_limits<T>::quiet_NaN());  // see markFailedFactor
-      }
-    }
 
     int64_t gatheredStart = skel.boardColPtr[lump];
     int64_t gatheredEnd = skel.boardColPtr[lump + 1];
@@ -256,8 +263,25 @@ struct CpuBaseNumericCtx : NumericCtx<T> {
     int64_t belowDiagStart = skel.chainData[colStart + rowDataStart];
     int64_t numRows = skel.chainRowsTillEnd[colStart + rowDataEnd - 1] -
                       skel.chainRowsTillEnd[colStart + rowDataStart - 1];
-
     Eigen::Map<MatRMaj<T>> belowDiagBlock(data + belowDiagStart, numRows, lumpSize);
+
+    // in-place lower diag cholesky dec on diagonal block
+    Eigen::Map<MatRMaj<T>> diagBlock(data + dataPtr, lumpSize, lumpSize);
+    {
+      Eigen::LLT<Eigen::Ref<MatRMaj<T>>> llt(diagBlock);
+      if (setAside) {
+        // (Eigen's test of the pivots lets NaN through: the diagonal of the factor tells)
+        if (llt.info() != Eigen::Success ||
+            factoredDiagStatus(data + dataPtr, lumpSize, lumpSize) != 0) {
+          diagBlock.setZero();
+          belowDiagBlock.setZero();
+          return;
+        }
+      } else if (llt.info() != Eigen::Success) {
+        diagBlock.setConstant(std::numeric_limits<T>::quiet_NaN());  // see markFailedFactor
+      }
+    }
+
     diagBlock.template triangularView<Eigen::Lower>()
         .transpose()
         .template solveInPlace<Eigen::OnTheRight>(belowDiagBlock);
@@ -473,7 +497,15 @@ struct CpuBaseNumericCtx : NumericCtx<T> {
   const CpuBaseSymbolicCtx& sym;
   std::vector<T> tempBuffer;
   std::vector<int64_t> spanToChainOffset;
+  bool setAside = false;  // see setAsideFailedLumps
 };
+
+// true for the diagonal block of a lump set aside by a checked factorization, which is solved by
+// writing zero (see NumericCtxBase::setAsideFailedLumps)
+template <typename T>
+inline bool isSetAside(const T* diagBlock) {
+  return diagBlock[0] == T(0);
+}
 
 template <typename T>
 struct CpuBaseSolveCtx : SolveCtx<T> {

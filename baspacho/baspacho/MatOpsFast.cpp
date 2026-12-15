@@ -102,14 +102,14 @@ struct BlasNumericCtx : CpuBaseNumericCtx<T> {
 
     if (!lumpThreads) {
       for (int64_t l = lumpsBegin; l < lumpsEnd; l++) {
-        factorLump(skel, data, l);
+        factorLump(skel, data, l, setAside);
       }
     } else {
       dispenso::TaskSet taskSet(sym.threadPool);
       dispenso::parallel_for(taskSet, dispenso::makeChunkedRange(lumpsBegin, lumpsEnd, 5L),
                              [&](int64_t lBegin, int64_t lEnd) {
                                for (int64_t l = lBegin; l < lEnd; l++) {
-                                 factorLump(skel, data, l);
+                                 factorLump(skel, data, l, setAside);
                                }
                              });
     }
@@ -270,6 +270,7 @@ struct BlasNumericCtx : CpuBaseNumericCtx<T> {
 
   using CpuBaseNumericCtx<T>::tempBuffer;
   using CpuBaseNumericCtx<T>::spanToChainOffset;
+  using CpuBaseNumericCtx<T>::setAside;
 
   // per-thread span-to-chain offsets of doElimination, reused by the ranges of a factorization
   std::mutex elimScratchMutex;
@@ -456,6 +457,10 @@ struct BlasSolveCtx : CpuBaseSolveCtx<T> {
         // in-place lower diag cholesky dec on diagonal block
         Eigen::Map<const MatRMaj<T>> diagBlock(data + diagDataPtr, lumpSize, lumpSize);
         OuterStridedCMajMatM<T> matC(C + lumpStart, lumpSize, nRHS, OuterStride(ldc));
+        if (isSetAside(data + diagDataPtr)) {
+          matC.setZero();
+          continue;
+        }
         diagBlock.template triangularView<Eigen::Lower>().solveInPlace(matC);
       }
     } else {
@@ -472,6 +477,10 @@ struct BlasSolveCtx : CpuBaseSolveCtx<T> {
               // in-place lower diag cholesky dec on diagonal block
               Eigen::Map<const MatRMaj<T>> diagBlock(data + diagDataPtr, lumpSize, lumpSize);
               OuterStridedCMajMatM<T> matC(C + lumpStart, lumpSize, nRHS, OuterStride(ldc));
+              if (isSetAside(data + diagDataPtr)) {
+                matC.setZero();
+                continue;
+              }
               diagBlock.template triangularView<Eigen::Lower>().solveInPlace(matC);
             }
           });
@@ -546,6 +555,11 @@ struct BlasSolveCtx : CpuBaseSolveCtx<T> {
         int64_t colStart = skel.chainColPtr[lump];
         int64_t colEnd = skel.chainColPtr[lump + 1];
         OuterStridedCMajMatM<T> matC(C + lumpStart, lumpSize, nRHS, OuterStride(ldc));
+        int64_t diagDataPtr = skel.chainData[colStart];
+        if (isSetAside(data + diagDataPtr)) {
+          matC.setZero();
+          continue;
+        }
 
         for (int64_t colPtr = colStart + 1; colPtr < colEnd; colPtr++) {
           int64_t rowSpan = skel.chainRowSpan[colPtr];
@@ -557,7 +571,6 @@ struct BlasSolveCtx : CpuBaseSolveCtx<T> {
           matC -= block.transpose() * matQ;
         }
 
-        int64_t diagDataPtr = skel.chainData[colStart];
         Eigen::Map<const MatRMaj<T>> diagBlock(data + diagDataPtr, lumpSize, lumpSize);
         diagBlock.template triangularView<Eigen::Lower>().adjoint().solveInPlace(matC);
       }
@@ -572,6 +585,11 @@ struct BlasSolveCtx : CpuBaseSolveCtx<T> {
               int64_t colStart = skel.chainColPtr[lump];
               int64_t colEnd = skel.chainColPtr[lump + 1];
               OuterStridedCMajMatM<T> matC(C + lumpStart, lumpSize, nRHS, OuterStride(ldc));
+              int64_t diagDataPtr = skel.chainData[colStart];
+              if (isSetAside(data + diagDataPtr)) {
+                matC.setZero();
+                continue;
+              }
 
               for (int64_t colPtr = colStart + 1; colPtr < colEnd; colPtr++) {
                 int64_t rowSpan = skel.chainRowSpan[colPtr];
@@ -583,7 +601,6 @@ struct BlasSolveCtx : CpuBaseSolveCtx<T> {
                 matC -= block.transpose() * matQ;
               }
 
-              int64_t diagDataPtr = skel.chainData[colStart];
               Eigen::Map<const MatRMaj<T>> diagBlock(data + diagDataPtr, lumpSize, lumpSize);
               diagBlock.template triangularView<Eigen::Lower>().adjoint().solveInPlace(matC);
             }

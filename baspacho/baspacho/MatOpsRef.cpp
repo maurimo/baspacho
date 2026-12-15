@@ -70,7 +70,7 @@ struct SimpleNumericCtx : CpuBaseNumericCtx<T> {
     const CoalescedBlockMatrixSkel& skel = sym.skel;
 
     for (int64_t l = lumpsBegin; l < lumpsEnd; l++) {
-      factorLump(skel, data, l);
+      factorLump(skel, data, l, setAside);
     }
 
     // (the offsets are set again by prepareAssemble before they are used by assemble)
@@ -92,7 +92,7 @@ struct SimpleNumericCtx : CpuBaseNumericCtx<T> {
     const CoalescedBlockMatrixSkel& skel = sym.skel;
 
     for (int64_t l = lumpsBegin; l < lumpsEnd; l++) {
-      factorLump(skel, data, l);
+      factorLump(skel, data, l, setAside);
     }
 
     for (int64_t l = lumpsBegin; l < lumpsEnd; l++) {
@@ -180,6 +180,7 @@ struct SimpleNumericCtx : CpuBaseNumericCtx<T> {
 
   using CpuBaseNumericCtx<T>::tempBuffer;
   using CpuBaseNumericCtx<T>::spanToChainOffset;
+  using CpuBaseNumericCtx<T>::setAside;
 
   const SimpleSymbolicCtx& sym;
 };
@@ -207,6 +208,10 @@ struct SimpleSolveCtx : CpuBaseSolveCtx<T> {
       // in-place lower diag cholesky dec on diagonal block
       Eigen::Map<const MatRMaj<T>> diagBlock(data + diagDataPtr, lumpSize, lumpSize);
       OuterStridedCMajMatM<T> matC(C + lumpStart, lumpSize, nRHS, OuterStride(ldc));
+      if (isSetAside(data + diagDataPtr)) {
+        matC.setZero();
+        continue;
+      }
       diagBlock.template triangularView<Eigen::Lower>().solveInPlace(matC);
 
 #if 0
@@ -267,6 +272,11 @@ struct SimpleSolveCtx : CpuBaseSolveCtx<T> {
       int64_t colStart = skel.chainColPtr[lump];
       int64_t colEnd = skel.chainColPtr[lump + 1];
       OuterStridedCMajMatM<T> matC(C + lumpStart, lumpSize, nRHS, OuterStride(ldc));
+      int64_t diagDataPtr = skel.chainData[colStart];
+      if (isSetAside(data + diagDataPtr)) {
+        matC.setZero();
+        continue;
+      }
 
       for (int64_t colPtr = colStart + 1; colPtr < colEnd; colPtr++) {
         int64_t rowSpan = skel.chainRowSpan[colPtr];
@@ -278,7 +288,6 @@ struct SimpleSolveCtx : CpuBaseSolveCtx<T> {
         matC.noalias() -= block.transpose() * matQ;
       }
 
-      int64_t diagDataPtr = skel.chainData[colStart];
       Eigen::Map<const MatRMaj<T>> diagBlock(data + diagDataPtr, lumpSize, lumpSize);
       diagBlock.template triangularView<Eigen::Lower>().adjoint().solveInPlace(matC);
     }

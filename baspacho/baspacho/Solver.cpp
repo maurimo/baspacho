@@ -9,8 +9,10 @@
 #include "baspacho/baspacho/Solver.h"
 #include <dispenso/parallel_for.h>
 #include <Eigen/Eigenvalues>
+#include <algorithm>
 #include <iostream>
 #include <numeric>
+#include <sstream>
 #include "baspacho/baspacho/ComputationModel.h"
 #include "baspacho/baspacho/DebugMacros.h"
 #include "baspacho/baspacho/EliminationTree.h"
@@ -64,6 +66,10 @@ Solver::Solver(CoalescedBlockMatrixSkel&& factorSkel_, std::vector<int64_t>&& sp
       ops(std::move(ops_)) {
   if (canFactorUpTo < 0) {
     canFactorUpTo = factorSkel.numSpans();
+  }
+  spanToParam.resize(permutation.size());
+  for (size_t i = 0; i < permutation.size(); i++) {
+    spanToParam[permutation[i]] = i;
   }
   AnalysisTimer timer("baspacho solver-init");
   symCtx = ops->createSymbolicCtx(factorSkel, permutation);
@@ -233,8 +239,149 @@ void Solver::factorFrom(T* data, int64_t spanIndex, bool verbose) const {
 }
 
 template <typename T>
+FactorReport Solver::factorChecked(T* data) const {
+  return factorUpToChecked(data, factorSkel.numSpans());
+}
+
+template <typename T>
+FactorReport Solver::factorUpToChecked(T* data, int64_t spanIndex) const {
+  vector<FactorReport> reports;
+  internalFactorRange(data, 0, spanIndex, false, &reports);
+  return std::move(reports[0]);
+}
+
+template <typename T>
+FactorReport Solver::factorReport(const T* data, int64_t spanIndex) const {
+  return std::move(internalFactorReport(data, spanIndex)[0]);
+}
+
+template <typename T>
+vector<FactorReport> Solver::factorChecked(vector<T*>* data) const {
+  return factorUpToChecked(data, factorSkel.numSpans());
+}
+
+template <typename T>
+vector<FactorReport> Solver::factorUpToChecked(vector<T*>* data, int64_t spanIndex) const {
+  vector<FactorReport> reports;
+  internalFactorRange(data, 0, spanIndex, false, &reports);
+  return reports;
+}
+
+template <typename T>
+vector<FactorReport> Solver::factorReport(const vector<T*>* data, int64_t spanIndex) const {
+  return internalFactorReport(data, spanIndex);
+}
+
+template <typename T>
+vector<FactorReport> Solver::internalFactorReport(const T* data, int64_t spanIndex) const {
+  vector<FactorReport> reports;
+  if (isEmptyBatch(data)) {
+    return reports;  // batch of size 0, nothing to do
+  }
+  if (spanIndex < 0) {
+    spanIndex = factorSkel.numSpans();
+  }
+  BASPACHO_CHECK_LT(spanIndex, (int64_t)factorSkel.spanOffsetInLump.size());
+  BASPACHO_CHECK_EQ(factorSkel.spanOffsetInLump[spanIndex], 0);
+  NumericCtxPtr<T> numCtx = symCtx->createNumericCtx<T>(0, data);
+  readFactorReports(*numCtx, data, factorSkel.spanToLump[spanIndex], reports);
+  numCtx->finish();
+  return reports;
+}
+
+vector<int64_t> Solver::paramsOfLump(int64_t lump) const {
+  vector<int64_t> params;
+  for (int64_t s = factorSkel.lumpToSpan[lump]; s < factorSkel.lumpToSpan[lump + 1]; s++) {
+    params.push_back(spanToParam.empty() ? s : spanToParam[s]);
+  }
+  std::sort(params.begin(), params.end());
+  return params;
+}
+
+template <typename T>
+void Solver::readFactorReports(NumericCtx<T>& numCtx, const T* data, int64_t upToLump,
+                               vector<FactorReport>& reports) const {
+  int64_t batchSize = Batch<T>::getSize(data);
+  int64_t sparseElimEnd = sparseElimRanges.empty() ? 0 : sparseElimRanges.back();
+  vector<uint8_t> status(batchSize * upToLump);
+  numCtx.lumpStatus(data, 0, upToLump, status.data());
+
+  for (int64_t b = 0; b < batchSize; b++) {
+    const uint8_t* lumpStatus = status.data() + b * upToLump;
+    FactorReport report;
+    for (int64_t l = 0; l < upToLump; l++) {
+      if (lumpStatus[l] == LumpOk) {
+        continue;
+      }
+      if (lumpStatus[l] == LumpSetAside && l < sparseElimEnd) {
+        vector<int64_t> params = paramsOfLump(l);
+        report.setAsideParams.insert(report.setAsideParams.end(), params.begin(), params.end());
+      } else {  // (the lumps after the first failure are spoiled by it)
+        report.failedLump = l;
+        report.failedParams = paramsOfLump(l);
+        break;
+      }
+    }
+    std::sort(report.setAsideParams.begin(), report.setAsideParams.end());
+    reports.push_back(std::move(report));
+  }
+}
+
+vector<int64_t> Solver::sparseElimParams() const {
+  vector<int64_t> params;
+  int64_t sparseElimEnd = sparseElimRanges.empty() ? 0 : sparseElimRanges.back();
+  for (int64_t s = 0; s < factorSkel.lumpToSpan[sparseElimEnd]; s++) {
+    params.push_back(spanToParam.empty() ? s : spanToParam[s]);
+  }
+  std::sort(params.begin(), params.end());
+  return params;
+}
+
+template <typename T>
+vector<int64_t> Solver::sparseElimParams(const T* data, SparseElimSelect which) const {
+  if (which == SparseElimAll) {
+    return sparseElimParams();
+  }
+  int64_t sparseElimEnd = sparseElimRanges.empty() ? 0 : sparseElimRanges.back();
+  vector<uint8_t> status(sparseElimEnd);
+  NumericCtxPtr<T> numCtx = symCtx->createNumericCtx<T>(0, data);
+  numCtx->lumpStatus(data, 0, sparseElimEnd, status.data());
+  numCtx->finish();
+
+  vector<int64_t> params;
+  uint8_t selected = which == SparseElimSetAside ? LumpSetAside : LumpOk;
+  for (int64_t l = 0; l < sparseElimEnd; l++) {
+    if (status[l] == selected) {
+      vector<int64_t> lumpParams = paramsOfLump(l);
+      params.insert(params.end(), lumpParams.begin(), lumpParams.end());
+    }
+  }
+  std::sort(params.begin(), params.end());
+  return params;
+}
+
+std::string FactorReport::toString() const {
+  std::stringstream ss;
+  if (ok()) {
+    ss << "factorization ok";
+  }
+  if (!setAsideParams.empty()) {
+    ss << setAsideParams.size() << " parameters set aside (first: " << setAsideParams[0] << ")";
+  }
+  if (failedLump >= 0) {
+    ss << (setAsideParams.empty() ? "" : "; ") << "lump " << failedLump
+       << " not positive definite or not finite (parameters";
+    for (int64_t p : failedParams) {
+      ss << " " << p;
+    }
+    ss << ")";
+  }
+  return ss.str();
+}
+
+template <typename T>
 void Solver::internalFactorRange(T* data, int64_t startSpanIndex, int64_t endSpanIndex,
-                                 bool verbose) const {
+                                 bool verbose, vector<FactorReport>* reports) const {
   if (isEmptyBatch(data)) {
     return;  // batch of size 0, nothing to do
   }
@@ -248,10 +395,16 @@ void Solver::internalFactorRange(T* data, int64_t startSpanIndex, int64_t endSpa
   int64_t upToLump = factorSkel.spanToLump[endSpanIndex];
 
   NumericCtxPtr<T> numCtx = symCtx->createNumericCtx<T>(maxElimTempSize, data);
+  if (reports) {
+    numCtx->setAsideFailedLumps();
+  }
 
   for (int64_t l = 0; l + 1 < (int64_t)sparseElimRanges.size(); l++) {
     if (sparseElimRanges[l + 1] > upToLump) {
       BASPACHO_CHECK_EQ(sparseElimRanges[l], upToLump);
+      if (reports) {
+        readFactorReports(*numCtx, data, upToLump, *reports);
+      }
       numCtx->finish();
       return;
     } else if (startLump > sparseElimRanges[l]) {
@@ -292,6 +445,9 @@ void Solver::internalFactorRange(T* data, int64_t startSpanIndex, int64_t endSpa
     }
   }
 
+  if (reports) {
+    readFactorReports(*numCtx, data, upToLump, *reports);
+  }
   numCtx->finish();
 }
 
@@ -673,6 +829,26 @@ template void Solver::solveLt<vector<double*>>(const vector<double*>* matData,
 template void Solver::solveLt<vector<float*>>(const vector<float*>* matData,
                                               vector<float*>* vecData, int64_t stride,
                                               int nRHS) const;
+template FactorReport Solver::factorChecked<double>(double* data) const;
+template FactorReport Solver::factorChecked<float>(float* data) const;
+template vector<FactorReport> Solver::factorChecked<double>(vector<double*>* data) const;
+template vector<FactorReport> Solver::factorChecked<float>(vector<float*>* data) const;
+template FactorReport Solver::factorUpToChecked<double>(double* data, int64_t spanIndex) const;
+template FactorReport Solver::factorUpToChecked<float>(float* data, int64_t spanIndex) const;
+template vector<FactorReport> Solver::factorUpToChecked<double>(vector<double*>* data,
+                                                                int64_t spanIndex) const;
+template vector<FactorReport> Solver::factorUpToChecked<float>(vector<float*>* data,
+                                                               int64_t spanIndex) const;
+template FactorReport Solver::factorReport<double>(const double* data, int64_t spanIndex) const;
+template FactorReport Solver::factorReport<float>(const float* data, int64_t spanIndex) const;
+template vector<FactorReport> Solver::factorReport<double>(const vector<double*>* data,
+                                                           int64_t spanIndex) const;
+template vector<FactorReport> Solver::factorReport<float>(const vector<float*>* data,
+                                                          int64_t spanIndex) const;
+template vector<int64_t> Solver::sparseElimParams<double>(const double* data,
+                                                          SparseElimSelect which) const;
+template vector<int64_t> Solver::sparseElimParams<float>(const float* data,
+                                                         SparseElimSelect which) const;
 template void Solver::factorUpTo<double>(double* data, int64_t spanIndex, bool verbose) const;
 template void Solver::factorUpTo<float>(float* data, int64_t spanIndex, bool verbose) const;
 template void Solver::factorUpTo<vector<double*>>(vector<double*>* data, int64_t spanIndex,

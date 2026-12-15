@@ -71,6 +71,24 @@ inline void cholesky(device T* A, int lda, int n) {
     }
 }
 
+// State of a factored diagonal block (n x n, rows lda apart), read from its diagonal: 0 if all
+// entries are positive and finite, 1 if the first one is zero (the mark of a lump set aside by a
+// checked factorization), 2 otherwise (as factoredDiagStatus in MathUtils.h; the shaders are
+// compiled without fast-math, so that the comparison is false for NaN)
+template <typename T>
+inline int factoredDiagStatus(device T* A, int64_t lda, int64_t n) {
+    if (A[0] == T(0)) {
+        return 1;
+    }
+    for (int64_t i = 0; i < n; i++) {
+        T d = A[i * (lda + 1)];
+        if (!(d > T(0)) || isinf(d)) {
+            return 2;
+        }
+    }
+    return 0;
+}
+
 // In-place solver for A^T (A built upper-diagonal col-major)
 template <typename T>
 inline void solveUpperT(constant T* A, int lda, int n, device T* v) {
@@ -202,6 +220,7 @@ kernel void factor_lumps_kernel_float(
     device float* data [[buffer(6)]],
     constant int64_t& lumpIndexStart [[buffer(7)]],
     constant int64_t& lumpIndexEnd [[buffer(8)]],
+    constant int32_t& setAside [[buffer(9)]],
     uint tid [[thread_position_in_grid]])
 {
     int64_t lump = lumpIndexStart + tid;
@@ -227,10 +246,52 @@ kernel void factor_lumps_kernel_float(
                     - chainRowsTillEnd[colStart + rowDataStart - 1];
 
     device float* belowDiagBlockPtr = data + belowDiagStart;
+
+    // A failed pivot (not positive, NaN) leaves its mark on the diagonal of the factored block:
+    // the lump is set aside, its column becomes zero (see NumericCtxBase::setAsideFailedLumps)
+    if (setAside != 0 && factoredDiagStatus(diagBlockPtr, lumpSize, lumpSize) != 0) {
+        for (int64_t k = 0; k < lumpSize * lumpSize; k++) {
+            diagBlockPtr[k] = 0.0f;
+        }
+        for (int64_t k = 0; k < numRows * lumpSize; k++) {
+            belowDiagBlockPtr[k] = 0.0f;
+        }
+        return;
+    }
+    // (otherwise a zero first pivot must not be taken for that mark: it is a failure, as the
+    // negative pivots, which leave NaN)
+    if (diagBlockPtr[0] == 0.0f) {
+        diagBlockPtr[0] = NAN;
+    }
+
     for (int64_t i = 0; i < numRows; i++) {
         solveUpperT_dev(diagBlockPtr, int(lumpSize), int(lumpSize), belowDiagBlockPtr);
         belowDiagBlockPtr += lumpSize;
     }
+}
+
+// ============================================================================
+// lump_status_kernel: state of the factored lumps, from the diagonals of their diagonal blocks
+// (see NumericCtx::lumpStatus). One thread per lump
+// ============================================================================
+kernel void lump_status_kernel_float(
+    constant int64_t* lumpStart [[buffer(0)]],
+    constant int64_t* chainColPtr [[buffer(1)]],
+    constant int64_t* chainData [[buffer(2)]],
+    device float* data [[buffer(3)]],
+    device int32_t* status [[buffer(4)]],
+    constant int64_t& lumpIndexStart [[buffer(5)]],
+    constant int64_t& lumpIndexEnd [[buffer(6)]],
+    uint tid [[thread_position_in_grid]])
+{
+    int64_t lump = lumpIndexStart + tid;
+    if (lump >= lumpIndexEnd) {
+        return;
+    }
+
+    int64_t lumpSize = lumpStart[lump + 1] - lumpStart[lump];
+    device float* diagBlockPtr = data + chainData[chainColPtr[lump]];
+    status[tid] = factoredDiagStatus(diagBlockPtr, lumpSize, lumpSize);
 }
 
 // ============================================================================
@@ -513,6 +574,15 @@ kernel void sparseElim_diagSolveL_float(
 
     device float* diagBlock = data + diagDataPtr;
 
+    if (diagBlock[0] == 0.0f) {  // lump set aside, see NumericCtxBase::setAsideFailedLumps
+        for (int64_t rhs = 0; rhs < nRHS; rhs++) {
+            for (int64_t k = 0; k < lumpSize; k++) {
+                v[lumpStart + ldc * rhs + k] = 0.0f;
+            }
+        }
+        return;
+    }
+
     for (int64_t rhs = 0; rhs < nRHS; rhs++) {
         solveUpperT_dev(diagBlock, int(lumpSize), int(lumpSize), v + lumpStart + ldc * rhs);
     }
@@ -544,6 +614,15 @@ kernel void sparseElim_diagSolveLt_float(
     int64_t diagDataPtr = chainData[colStart];
 
     device float* diagBlock = data + diagDataPtr;
+
+    if (diagBlock[0] == 0.0f) {  // lump set aside, see NumericCtxBase::setAsideFailedLumps
+        for (int64_t rhs = 0; rhs < nRHS; rhs++) {
+            for (int64_t k = 0; k < lumpSize; k++) {
+                v[lumpStart + ldc * rhs + k] = 0.0f;
+            }
+        }
+        return;
+    }
 
     for (int64_t rhs = 0; rhs < nRHS; rhs++) {
         solveUpper_dev(diagBlock, int(lumpSize), int(lumpSize), v + lumpStart + ldc * rhs);

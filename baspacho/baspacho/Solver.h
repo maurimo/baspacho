@@ -8,13 +8,53 @@
 #pragma once
 
 #include <memory>
+#include <string>
 #include <unordered_set>
+#include <vector>
 #include "baspacho/baspacho/CoalescedBlockMatrix.h"
 #include "baspacho/baspacho/FactorTimeEstimate.h"
 #include "baspacho/baspacho/MatOps.h"
 #include "baspacho/baspacho/SparseStructure.h"
 
 namespace BaSpaCho {
+
+/**
+ * Outcome of a factorization, as returned by `Solver::factorChecked` and read back from a factor
+ * by `Solver::factorReport`. Parameters are given by their index in the user's order (the one of
+ * `createSolver`), sorted.
+ */
+struct FactorReport {
+  // Parameters of the sparse elimination ranges which were set aside, because their diagonal
+  // block was not positive definite (or not finite) when they were eliminated: the factor is the
+  // one of the matrix without the rows and columns of these parameters, and the solve functions
+  // write zero in their entries. In a bundle adjustment problem these are the points which could
+  // not be eliminated: the step is the one of the problem where they are held fixed.
+  std::vector<int64_t> setAsideParams;
+
+  // First lump (supernode), in elimination order, with a diagonal block which is not positive
+  // definite or not finite, -1 if none. The factorization does not stop there (as for `factor`):
+  // the lumps after it and the solutions hold NaN, and the factor cannot be used.
+  int64_t failedLump = -1;
+
+  // parameters of the lump `failedLump`
+  std::vector<int64_t> failedParams;
+
+  // the factor can be used to solve (for the parameters which were not set aside)
+  bool usable() const { return failedLump < 0; }
+
+  // all the parameters were eliminated
+  bool ok() const { return failedLump < 0 && setAsideParams.empty(); }
+
+  // human-readable summary
+  std::string toString() const;
+};
+
+// selects parameters of the sparse elimination ranges, see `Solver::sparseElimParams`
+enum SparseElimSelect {
+  SparseElimAll,        // all of them
+  SparseElimSucceeded,  // the ones which were eliminated
+  SparseElimSetAside,   // the ones which were set aside by a checked factorization
+};
 
 /**
  * @brief Class solver represents a symbolic decomposition with the operations required to
@@ -63,6 +103,59 @@ class Solver {
   // factor the data stored in the factor
   template <typename T>
   void factor(T* data, bool verbose = false) const;
+
+  /**
+   * Checked factorization: as `factor`, but a parameter of a sparse elimination range whose
+   * diagonal block is not positive definite (or not finite) when it is eliminated is set aside
+   * instead of spoiling the factor, and the outcome is returned (see `FactorReport`).
+   *
+   * Setting a parameter aside means factoring the matrix without its row and column, ie. solving
+   * with that parameter held fixed: the solve functions write zero in its entries. This is the
+   * factor of a different matrix, which is why it is not what `factor` does: there a failure
+   * leaves NaN in the factor and in the solutions.
+   *
+   * The record is kept in the factor itself. The diagonal block of a parameter set aside and the
+   * blocks below it are zero (a zero in the first entry of a factored diagonal block is the mark,
+   * a successful Cholesky never leaves one), and a diagonal block which failed after the sparse
+   * elimination ranges is filled with NaN, as `factor` does. So `factorReport` gives the same
+   * report at any later time from the factor alone (and from a copy of it), and code reading the
+   * factor directly must treat a zero diagonal block as a parameter to skip.
+   *
+   * The report is read from the diagonals of the diagonal blocks. An entry which is not finite in
+   * a block below the diagonal is not attributed to its parameter: it reaches the diagonal of the
+   * lumps eliminated later, and is reported there (or it gives NaN in the solution, if such a lump
+   * is in turn set aside). Supported by the CPU, CUDA and Metal backends (on Metal not for batches,
+   * as the other operations).
+   */
+  template <typename T>
+  FactorReport factorChecked(T* data) const;
+
+  // checked factorization up to a given span (see `factorChecked`, `factorUpTo`)
+  template <typename T>
+  FactorReport factorUpToChecked(T* data, int64_t spanIndex) const;
+
+  // Report of a factor computed by `factorChecked`, `factor` or (giving the same `spanIndex`)
+  // by their `UpTo` versions, read from the factor: see `factorChecked`
+  template <typename T>
+  FactorReport factorReport(const T* data, int64_t spanIndex = -1) const;
+
+  // batched versions (CUDA): one report per matrix of the batch
+  template <typename T>
+  std::vector<FactorReport> factorChecked(std::vector<T*>* data) const;
+
+  template <typename T>
+  std::vector<FactorReport> factorUpToChecked(std::vector<T*>* data, int64_t spanIndex) const;
+
+  template <typename T>
+  std::vector<FactorReport> factorReport(const std::vector<T*>* data, int64_t spanIndex = -1) const;
+
+  // parameters of the sparse elimination ranges (eg. the points of a bundle adjustment problem),
+  // sorted by index in the user's order
+  std::vector<int64_t> sparseElimParams() const;
+
+  // the ones among them which were eliminated, or set aside, in a factor (see `factorChecked`)
+  template <typename T>
+  std::vector<int64_t> sparseElimParams(const T* data, SparseElimSelect which) const;
 
   // solve in place with LLt (vector must be permuted)
   template <typename T>
@@ -202,9 +295,23 @@ class Solver {
   template <typename T>
   void eliminateBoard(NumericCtx<T>& numCtx, T* data, int64_t ptr) const;
 
+  // with `reports`, the factorization is checked (see `factorChecked`) and one report per matrix
+  // of the batch is appended
   template <typename T>
   void internalFactorRange(T* data, int64_t startSpanIndex, int64_t endSpanIndex,
-                           bool verbose = false) const;
+                           bool verbose = false,
+                           std::vector<FactorReport>* reports = nullptr) const;
+
+  // reports of the lumps before `upToLump` of the factors in `data` (one per matrix of a batch)
+  template <typename T>
+  void readFactorReports(NumericCtx<T>& numCtx, const T* data, int64_t upToLump,
+                         std::vector<FactorReport>& reports) const;
+
+  template <typename T>
+  std::vector<FactorReport> internalFactorReport(const T* data, int64_t spanIndex) const;
+
+  // parameters (user's order, sorted) of the spans of a lump
+  std::vector<int64_t> paramsOfLump(int64_t lump) const;
 
   // largest number of rows below the diagonal block of the lumps in [lumpBegin, lumpEnd)
   int64_t maxRowsBelowDiag(int64_t lumpBegin, int64_t lumpEnd) const;
@@ -220,6 +327,7 @@ class Solver {
   CoalescedBlockMatrixSkel factorSkel;
   std::vector<int64_t> sparseElimRanges;
   std::vector<int64_t> permutation;  // *on indices*: v'[p[i]] = v[i];
+  std::vector<int64_t> spanToParam;  // inverse of `permutation` (empty if that is empty)
   int64_t canFactorUpTo;
 
   OpsPtr ops;

@@ -706,6 +706,41 @@ struct MetalNumericCtx<float> : NumericCtx<float> {
 
   virtual void finish() override { stream.finish(); }
 
+  virtual void setAsideFailedLumps() override { setAside = true; }
+
+  virtual void lumpStatus(const float* data, int64_t lumpsBegin, int64_t lumpsEnd,
+                          uint8_t* status) override {
+    int64_t numLumps = lumpsEnd - lumpsBegin;
+    if (numLumps <= 0) {
+      return;
+    }
+    @autoreleasepool {
+      MetalBufRef d = findMetalBuf(data, "MetalNumericCtx<float>::lumpStatus");
+      devLumpStatus.resizeToAtLeast(numLumps);
+      id<MTLComputePipelineState> pipeline = metalPipeline("lump_status_kernel_float");
+      stream.dispatch(
+          pipeline,
+          ^(id<MTLComputeCommandEncoder> encoder) {
+            [encoder setBuffer:(__bridge id<MTLBuffer>)sym.devLumpStart.buffer() offset:0 atIndex:0];
+            [encoder setBuffer:(__bridge id<MTLBuffer>)sym.devChainColPtr.buffer()
+                        offset:0
+                       atIndex:1];
+            [encoder setBuffer:(__bridge id<MTLBuffer>)sym.devChainData.buffer() offset:0 atIndex:2];
+            [encoder setBuffer:d.buf offset:d.off atIndex:3];
+            [encoder setBuffer:(__bridge id<MTLBuffer>)devLumpStatus.buffer() offset:0 atIndex:4];
+            [encoder setBytes:&lumpsBegin length:sizeof(int64_t) atIndex:5];
+            [encoder setBytes:&lumpsEnd length:sizeof(int64_t) atIndex:6];
+          },
+          (NSUInteger)numLumps);
+    }
+    // (reading the buffer waits for the work issued so far)
+    std::vector<int32_t> lumpStatus(numLumps);
+    devLumpStatus.get(lumpStatus);
+    for (int64_t i = 0; i < numLumps; i++) {
+      status[i] = (uint8_t)lumpStatus[i];
+    }
+  }
+
   virtual void pseudoFactorSpans(float* data, int64_t spanBegin, int64_t spanEnd) override {
     @autoreleasepool {
       // Find the MTLBuffer for data
@@ -775,6 +810,7 @@ struct MetalNumericCtx<float> : NumericCtx<float> {
 
       // Step 1: Factor lumps (Cholesky on diagonal blocks + below-diagonal solve)
       {
+        int32_t setAsideFlag = setAside ? 1 : 0;
         id<MTLComputePipelineState> pipeline =
             (__bridge id<MTLComputePipelineState>)MetalContext::instance().getPipelineState(
                 "factor_lumps_kernel_float");
@@ -803,6 +839,7 @@ struct MetalNumericCtx<float> : NumericCtx<float> {
               [encoder setBuffer:dataBuffer offset:dataBaseOffset atIndex:6];
               [encoder setBytes:&lumpsBegin length:sizeof(int64_t) atIndex:7];
               [encoder setBytes:&lumpsEnd length:sizeof(int64_t) atIndex:8];
+              [encoder setBytes:&setAsideFlag length:sizeof(int32_t) atIndex:9];
             },
             (NSUInteger)numLumps);
       }
@@ -1058,6 +1095,8 @@ struct MetalNumericCtx<float> : NumericCtx<float> {
   MetalMirror<float> tempBuffer;
   MetalMirror<int64_t> devSpanToChainOffset;
   MetalMirror<int32_t> potrfStatus;  // set to 1 by potrf on non positive definite blocks
+  MetalMirror<int32_t> devLumpStatus;
+  bool setAside = false;  // see setAsideFailedLumps
   MetalStream stream;                // last: destroyed (and flushed) before the buffers
 };
 

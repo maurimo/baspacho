@@ -8,6 +8,7 @@
 #pragma once
 
 #include <cmath>
+#include <limits>
 #include "baspacho/baspacho/Utils.h"
 
 namespace BaSpaCho {
@@ -60,6 +61,23 @@ __BASPACHO_HOST_DEVICE__ inline static void cholesky(T* A, int lda, int n) {
 
     b_ii += lda + 1;
   }
+}
+
+// State of a factored diagonal block (n x n, rows `lda` apart), read from its diagonal: 0 if all
+// entries are positive and finite, 1 if the first one is zero (the mark of a lump set aside by a
+// checked factorization), 2 otherwise. The values are those of `LumpStatus`.
+template <typename T>
+__BASPACHO_HOST_DEVICE__ inline static int factoredDiagStatus(const T* A, int64_t lda, int64_t n) {
+  if (A[0] == T(0)) {
+    return 1;
+  }
+  for (int64_t i = 0; i < n; i++) {
+    T d = A[i * (lda + 1)];
+    if (!(d > T(0) && d <= std::numeric_limits<T>::max())) {  // false for NaN too
+      return 2;
+    }
+  }
+  return 0;
 }
 
 // in-place solver for A.T (A build upper-diagonal col-major)

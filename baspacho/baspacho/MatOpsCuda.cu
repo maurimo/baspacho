@@ -169,7 +169,8 @@ __global__ static void factor_lumps_kernel(const int64_t* lumpStart, const int64
                                            const int64_t* chainData, const int64_t* boardColPtr,
                                            const int64_t* boardChainColOrd,
                                            const int64_t* chainRowsTillEnd, TT* dataB,
-                                           int64_t lumpIndexStart, int64_t lumpIndexEnd, B batch) {
+                                           int64_t lumpIndexStart, int64_t lumpIndexEnd,
+                                           bool setAside, B batch) {
   if (!batch.verify()) {
     return;
   }
@@ -198,6 +199,24 @@ __global__ static void factor_lumps_kernel(const int64_t* lumpStart, const int64
       chainRowsTillEnd[colStart + rowDataEnd - 1] - chainRowsTillEnd[colStart + rowDataStart - 1];
 
   T* belowDiagBlockPtr = data + belowDiagStart;
+
+  // a failed pivot (not positive, NaN) leaves its mark on the diagonal of the factored block:
+  // the lump is set aside, its column becomes zero (see NumericCtxBase::setAsideFailedLumps)
+  if (setAside && factoredDiagStatus(diagBlockPtr, lumpSize, lumpSize) != 0) {
+    for (int64_t k = 0; k < lumpSize * lumpSize; k++) {
+      diagBlockPtr[k] = T(0);
+    }
+    for (int64_t k = 0; k < numRows * lumpSize; k++) {
+      belowDiagBlockPtr[k] = T(0);
+    }
+    return;
+  }
+  // (otherwise a zero first pivot must not be taken for that mark: it is a failure, as the
+  // negative pivots, which leave NaN)
+  if (diagBlockPtr[0] == T(0)) {
+    diagBlockPtr[0] = std::numeric_limits<T>::quiet_NaN();
+  }
+
   for (int i = 0; i < numRows; i++) {
     solveUpperT(diagBlockPtr, lumpSize, lumpSize, belowDiagBlockPtr);
     belowDiagBlockPtr += lumpSize;
@@ -363,6 +382,7 @@ __device__ static inline void stridedMatSubDev(T* dst, int64_t dstStride, const 
 
 struct Plain {
   __device__ bool verify() { return true; }
+  __device__ int index() { return 0; }
   template <typename T>
   __device__ T* get(T* ptr) {
     return ptr;
@@ -376,6 +396,7 @@ struct Batched {
     batchIndex = blockIdx.y * blockDim.y + threadIdx.y;
     return batchIndex < batchSize;
   }
+  __device__ int index() { return batchIndex; }
   template <typename T>
   __device__ T* get(T* const* ptr) {
     return ptr[batchIndex];
@@ -396,6 +417,30 @@ __global__ static void spanToChainOffset_kernel(const int64_t* chainRowSpan,
   if (i < chainEnd) {
     spanToChainOffset[chainRowSpan[i]] = chainData[i];
   }
+}
+
+// status[batch index * (lumpIndexEnd - lumpIndexStart) + lump - lumpIndexStart] = state of the
+// factored lump, from the diagonal of its diagonal block (see NumericCtx::lumpStatus)
+template <typename TT, typename B>
+__global__ static void lump_status_kernel(const int64_t* lumpStart, const int64_t* chainColPtr,
+                                          const int64_t* chainData, const TT* dataB,
+                                          uint8_t* status, int64_t lumpIndexStart,
+                                          int64_t lumpIndexEnd, B batch) {
+  if (!batch.verify()) {
+    return;
+  }
+  using T = remove_cv_t<remove_reference_t<decltype(batch.get(dataB)[0])>>;
+  const T* data = batch.get(dataB);
+
+  int i = blockIdx.x * blockDim.x + threadIdx.x;
+  int64_t lump = lumpIndexStart + i;
+  if (lump >= lumpIndexEnd) {
+    return;
+  }
+  int64_t lumpSize = lumpStart[lump + 1] - lumpStart[lump];
+  const T* diagBlockPtr = data + chainData[chainColPtr[lump]];
+  status[batch.index() * (lumpIndexEnd - lumpIndexStart) + i] =
+      factoredDiagStatus(diagBlockPtr, lumpSize, lumpSize);
 }
 
 template <typename TT, typename B>
@@ -469,10 +514,10 @@ struct CudaNumericCtx : NumericCtx<T> {
 
     int wgs = 32;
     int numGroups = (lumpsEnd - lumpsBegin + wgs - 1) / wgs;
-    factor_lumps_kernel<T>
-        <<<numGroups, wgs>>>(sym.devLumpStart.ptr, sym.devChainColPtr.ptr, sym.devChainData.ptr,
-                             sym.devBoardColPtr.ptr, sym.devBoardChainColOrd.ptr,
-                             sym.devChainRowsTillEnd.ptr, data, lumpsBegin, lumpsEnd, Plain{});
+    factor_lumps_kernel<T><<<numGroups, wgs>>>(
+        sym.devLumpStart.ptr, sym.devChainColPtr.ptr, sym.devChainData.ptr, sym.devBoardColPtr.ptr,
+        sym.devBoardChainColOrd.ptr, sym.devChainRowsTillEnd.ptr, data, lumpsBegin, lumpsEnd,
+        setAside, Plain{});
 
 #if 0
     // double inner loop
@@ -493,6 +538,25 @@ struct CudaNumericCtx : NumericCtx<T> {
       cuCHECK(cudaPeekAtLastError());
     }
 #endif
+  }
+
+  virtual void setAsideFailedLumps() override { setAside = true; }
+
+  virtual void lumpStatus(const T* data, int64_t lumpsBegin, int64_t lumpsEnd,
+                          uint8_t* status) override {
+    int64_t numLumps = lumpsEnd - lumpsBegin;
+    if (numLumps <= 0) {
+      return;
+    }
+    devLumpStatus.resizeToAtLeast(numLumps);
+    int wgs = 32;
+    int numGroups = (numLumps + wgs - 1) / wgs;
+    lump_status_kernel<T><<<numGroups, wgs>>>(sym.devLumpStart.ptr, sym.devChainColPtr.ptr,
+                                              sym.devChainData.ptr, data, devLumpStatus.ptr,
+                                              lumpsBegin, lumpsEnd, Plain{});
+    cuCHECK(cudaPeekAtLastError());
+    // (the copy waits for the kernels issued so far)
+    cuCHECK(cudaMemcpy(status, devLumpStatus.ptr, numLumps, cudaMemcpyDeviceToHost));
   }
 
   virtual void potrf(int64_t n, T* data, int64_t offA) override;
@@ -545,7 +609,9 @@ struct CudaNumericCtx : NumericCtx<T> {
   DevMirror<T> devTempBuffer;
   DevMirror<int> devPotrfSingIndex;
   DevMirror<int64_t> devSpanToChainOffset;
+  DevMirror<uint8_t> devLumpStatus;
   int64_t pendingTargetLump = -1;  // set by prepareAssemble
+  bool setAside = false;           // see setAsideFailedLumps
 
   const CudaSymbolicCtx& sym;
 };
@@ -688,7 +754,7 @@ struct CudaNumericCtx<vector<T*>> : NumericCtx<vector<T*>> {
     factor_lumps_kernel<T*><<<gridDim, blockDim>>>(
         sym.devLumpStart.ptr, sym.devChainColPtr.ptr, sym.devChainData.ptr, sym.devBoardColPtr.ptr,
         sym.devBoardChainColOrd.ptr, sym.devChainRowsTillEnd.ptr, devPtrsA.ptr, lumpsBegin,
-        lumpsEnd, Batched{.batchSize = (int)data->size(), .batchIndex = 0});
+        lumpsEnd, setAside, Batched{.batchSize = (int)data->size(), .batchIndex = 0});
 
 #if 0
     // double inner loop
@@ -713,6 +779,35 @@ struct CudaNumericCtx<vector<T*>> : NumericCtx<vector<T*>> {
       cuCHECK(cudaPeekAtLastError());
     }
 #endif
+  }
+
+  virtual void setAsideFailedLumps() override { setAside = true; }
+
+  virtual void lumpStatus(const vector<T*>* data, int64_t lumpsBegin, int64_t lumpsEnd,
+                          uint8_t* status) override {
+    int64_t numLumps = lumpsEnd - lumpsBegin;
+    if (numLumps <= 0) {
+      return;
+    }
+    devPtrsA.load(*data, 0);
+    devLumpStatus.resizeToAtLeast(numLumps * data->size());
+
+    int batchWgs = 32;
+    while (batchWgs > 1 && batchWgs / 2 >= (int)data->size()) {
+      batchWgs /= 2;
+    }
+    int batchGroups = (data->size() + batchWgs - 1) / batchWgs;
+    int wgs = 32 / batchWgs;
+    int numGroups = (numLumps + wgs - 1) / wgs;
+    dim3 gridDim(numGroups, batchGroups);
+    dim3 blockDim(wgs, batchWgs);
+    lump_status_kernel<T*>
+        <<<gridDim, blockDim>>>(sym.devLumpStart.ptr, sym.devChainColPtr.ptr, sym.devChainData.ptr,
+                                devPtrsA.ptr, devLumpStatus.ptr, lumpsBegin, lumpsEnd,
+                                Batched{.batchSize = (int)data->size(), .batchIndex = 0});
+    cuCHECK(cudaPeekAtLastError());
+    // (the copy waits for the kernels issued so far)
+    cuCHECK(cudaMemcpy(status, devLumpStatus.ptr, numLumps * data->size(), cudaMemcpyDeviceToHost));
   }
 
   virtual void potrf(int64_t n, vector<T*>* data, int64_t offA) override;
@@ -779,7 +874,9 @@ struct CudaNumericCtx<vector<T*>> : NumericCtx<vector<T*>> {
   DevMirror<int> devPotrfSingIndex;
   DevPtrMirror<T> devPtrsA, devPtrsB;
   DevMirror<int64_t> devSpanToChainOffset;
+  DevMirror<uint8_t> devLumpStatus;
   int64_t pendingTargetLump = -1;  // set by prepareAssemble
+  bool setAside = false;           // see setAsideFailedLumps
 
   const CudaSymbolicCtx& sym;
 };
@@ -957,6 +1054,15 @@ __global__ void sparseElim_diagSolveL(const int64_t* lumpStarts, const int64_t* 
   int64_t colStart = chainColPtr[lump];
   int64_t diagDataPtr = chainData[colStart];
 
+  if (data[diagDataPtr] == T(0)) {  // lump set aside, see NumericCtxBase::setAsideFailedLumps
+    for (int i = 0; i < nRHS; i++) {
+      for (int64_t k = 0; k < lumpSize; k++) {
+        v[lumpStart + ldc * i + k] = T(0);
+      }
+    }
+    return;
+  }
+
   for (int i = 0; i < nRHS; i++) {
     solveUpperT(data + diagDataPtr, lumpSize, lumpSize, v + lumpStart + ldc * i);
   }
@@ -1022,6 +1128,15 @@ __global__ void sparseElim_diagSolveLt(const int64_t* lumpStarts, const int64_t*
   int64_t lumpSize = lumpStarts[lump + 1] - lumpStart;
   int64_t colStart = chainColPtr[lump];
   int64_t diagDataPtr = chainData[colStart];
+
+  if (data[diagDataPtr] == T(0)) {  // lump set aside, see NumericCtxBase::setAsideFailedLumps
+    for (int i = 0; i < nRHS; i++) {
+      for (int64_t k = 0; k < lumpSize; k++) {
+        v[lumpStart + ldc * i + k] = T(0);
+      }
+    }
+    return;
+  }
 
   for (int i = 0; i < nRHS; i++) {
     solveUpper(data + diagDataPtr, lumpSize, lumpSize, v + lumpStart + ldc * i);
