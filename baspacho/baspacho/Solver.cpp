@@ -726,6 +726,119 @@ void Solver::internalSolveLtRange(SolveCtx<T>& slvCtx, const T* matData, int64_t
   }
 }
 
+vector<int64_t> Solver::startLumpsOfMany(const int64_t* startSpans, int nRHS) const {
+  vector<int64_t> startLumps(nRHS);
+  for (int j = 0; j < nRHS; j++) {
+    BASPACHO_CHECK_GE(startSpans[j], 0);
+    BASPACHO_CHECK_LT(startSpans[j], factorSkel.numSpans());
+    BASPACHO_CHECK_EQ(factorSkel.spanOffsetInLump[startSpans[j]], 0);
+    BASPACHO_CHECK(j == 0 || startSpans[j - 1] <= startSpans[j]);
+    startLumps[j] = factorSkel.spanToLump[startSpans[j]];
+  }
+  return startLumps;
+}
+
+// The columns active at lump `l` (those starting at or before it) are a prefix of the columns,
+// so the per-lump kernels run on that prefix, restricting the context's right-hand sides.
+template <typename T>
+void Solver::solveLFromMany(SolveCtx<T>& slvCtx, const T* matData, const int64_t* startSpans,
+                            T* vecData, int64_t stride, int nRHS) const {
+  BASPACHO_CHECK_EQ(slvCtx.numRHS, nRHS);
+  if (nRHS == 0) {
+    return;
+  }
+  vector<int64_t> startLumps = startLumpsOfMany(startSpans, nRHS);
+  int64_t numLumps = factorSkel.numLumps();
+  slvCtx.reserve(maxRowsBelowDiag(startLumps[0], numLumps));
+  if (!slvCtx.restrictRHS(nRHS)) {
+    // backend without restriction: one pass per group of columns with the same start
+    for (int j = 0; j < nRHS;) {
+      int jEnd = j;
+      while (jEnd < nRHS && startLumps[jEnd] == startLumps[j]) {
+        jEnd++;
+      }
+      solveLFrom(matData, startSpans[j], vecData + j * stride, stride, jEnd - j);
+      j = jEnd;
+    }
+    return;
+  }
+
+  int numActive = 0;
+  for (int64_t l = startLumps[0]; l < numLumps; l++) {
+    while (numActive < nRHS && startLumps[numActive] <= l) {
+      numActive++;
+    }
+    slvCtx.restrictRHS(numActive);
+
+    int64_t lumpStart = factorSkel.lumpStart[l];
+    int64_t lumpSize = factorSkel.lumpStart[l + 1] - lumpStart;
+    int64_t chainColBegin = factorSkel.chainColPtr[l];
+    slvCtx.solveL(matData, factorSkel.chainData[chainColBegin], lumpSize, vecData, lumpStart,
+                  stride);
+
+    int64_t belowDiagChainColOrd = factorSkel.lumpToSpan[l + 1] - factorSkel.lumpToSpan[l];
+    int64_t numColChains = factorSkel.chainColPtr[l + 1] - chainColBegin;
+    if (rowsBelowDiag[l] == 0) {
+      continue;
+    }
+    int64_t belowDiagOffset = factorSkel.chainData[chainColBegin + belowDiagChainColOrd];
+    slvCtx.gemv(matData, belowDiagOffset, rowsBelowDiag[l], lumpSize, vecData, lumpStart, stride,
+                -1.0);
+    slvCtx.assembleVec(chainColBegin + belowDiagChainColOrd, numColChains - belowDiagChainColOrd,
+                       vecData, stride);
+  }
+  slvCtx.restrictRHS(nRHS);
+  slvCtx.finish();
+}
+
+template <typename T>
+void Solver::solveLtFromMany(SolveCtx<T>& slvCtx, const T* matData, const int64_t* startSpans,
+                             T* vecData, int64_t stride, int nRHS) const {
+  BASPACHO_CHECK_EQ(slvCtx.numRHS, nRHS);
+  if (nRHS == 0) {
+    return;
+  }
+  vector<int64_t> startLumps = startLumpsOfMany(startSpans, nRHS);
+  int64_t numLumps = factorSkel.numLumps();
+  slvCtx.reserve(maxRowsBelowDiag(startLumps[0], numLumps));
+  if (!slvCtx.restrictRHS(nRHS)) {
+    for (int j = 0; j < nRHS;) {
+      int jEnd = j;
+      while (jEnd < nRHS && startLumps[jEnd] == startLumps[j]) {
+        jEnd++;
+      }
+      solveLtFrom(matData, startSpans[j], vecData + j * stride, stride, jEnd - j);
+      j = jEnd;
+    }
+    return;
+  }
+
+  int numActive = nRHS;
+  for (int64_t l = numLumps - 1; l >= startLumps[0]; l--) {
+    while (startLumps[numActive - 1] > l) {
+      numActive--;
+    }
+    slvCtx.restrictRHS(numActive);
+
+    int64_t lumpStart = factorSkel.lumpStart[l];
+    int64_t lumpSize = factorSkel.lumpStart[l + 1] - lumpStart;
+    int64_t chainColBegin = factorSkel.chainColPtr[l];
+    int64_t belowDiagChainColOrd = factorSkel.lumpToSpan[l + 1] - factorSkel.lumpToSpan[l];
+    int64_t numColChains = factorSkel.chainColPtr[l + 1] - chainColBegin;
+    if (rowsBelowDiag[l] > 0) {
+      int64_t belowDiagOffset = factorSkel.chainData[chainColBegin + belowDiagChainColOrd];
+      slvCtx.assembleVecT(vecData, stride, chainColBegin + belowDiagChainColOrd,
+                          numColChains - belowDiagChainColOrd);
+      slvCtx.gemvT(matData, belowDiagOffset, rowsBelowDiag[l], lumpSize, vecData, lumpStart, stride,
+                   -1.0);
+    }
+    slvCtx.solveLt(matData, factorSkel.chainData[chainColBegin], lumpSize, vecData, lumpStart,
+                   stride);
+  }
+  slvCtx.restrictRHS(nRHS);
+  slvCtx.finish();
+}
+
 template <typename T>
 void Solver::addMvFrom(SolveCtx<T>& slvCtx, const T* matData, int64_t spanIndex, const T* inVecData,
                        int64_t inStride, T* outVecData, int64_t outStride, int nRHS,
@@ -981,6 +1094,19 @@ template void Solver::addMvFrom<float>(SolveCtx<float>& slvCtx, const float* mat
                                        int64_t spanIndex, const float* inVecData, int64_t inStride,
                                        float* outVecData, int64_t outStride, int nRHS,
                                        float alpha) const;
+
+template void Solver::solveLFromMany<double>(SolveCtx<double>& slvCtx, const double* matData,
+                                             const int64_t* startSpans, double* vecData,
+                                             int64_t stride, int nRHS) const;
+template void Solver::solveLFromMany<float>(SolveCtx<float>& slvCtx, const float* matData,
+                                            const int64_t* startSpans, float* vecData,
+                                            int64_t stride, int nRHS) const;
+template void Solver::solveLtFromMany<double>(SolveCtx<double>& slvCtx, const double* matData,
+                                              const int64_t* startSpans, double* vecData,
+                                              int64_t stride, int nRHS) const;
+template void Solver::solveLtFromMany<float>(SolveCtx<float>& slvCtx, const float* matData,
+                                             const int64_t* startSpans, float* vecData,
+                                             int64_t stride, int nRHS) const;
 
 void Solver::printStats() const {
   cout << "Matrix stats:" << endl;

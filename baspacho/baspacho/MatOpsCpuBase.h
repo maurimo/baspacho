@@ -553,6 +553,12 @@ struct CpuBaseSolveCtx : SolveCtx<T> {
   // It grows on demand and is kept for later calls with the same context.
   virtual void reserve(int64_t numRows) override { tmpBufForRows(numRows); }
 
+  virtual bool restrictRHS(int numActive) override {
+    BASPACHO_CHECK_LE(numActive, this->numRHS);
+    nRHS = numActive;
+    return true;
+  }
+
   T* tmpBufForRows(int64_t numRows) {
     if ((int64_t)tmpBuf.size() < numRows * nRHS) {
       tmpBuf.clear();

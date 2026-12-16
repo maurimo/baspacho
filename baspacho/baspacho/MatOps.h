@@ -221,6 +221,10 @@ struct SolveCtx : SolveCtxBase {
   // may also allocate it on demand, or up-front)
   virtual void reserve(int64_t /* numRows */) {}
 
+  // restricts the following operations to the first `numActive` right-hand sides (at most
+  // `numRHS`, which restores all of them); returns false if the backend does not support it
+  virtual bool restrictRHS(int /* numActive */) { return false; }
+
   virtual bool hasFragmentedOps() { return false; }
 
   virtual void fragmentedMV(const T* /*data*/, const T* /*x*/, int64_t /*spanBegin*/,
