@@ -1,5 +1,17 @@
 Unreleased (maurimo/baspacho, November 2026)
 
+### ROCm backend (AMD GPUs, float and double)
+- New `BackendRocm` (`-DBASPACHO_USE_ROCM=1`, instead of CUDA): the sources of the CUDA backend compiled as
+  HIP with the ROCm compiler, on hipBLAS and hipSOLVER (`CudaToHip.h`, based on the HIP port by Jeff Daily,
+  AMD), with all the operations of the CUDA backend: sparse elimination, batching, partial factorization
+  and solves, checked factorization. Data in device memory (`RocmDefs.h`, `DevMirror`)
+- `BackendAuto`/`detectBestBackend()` pick it when an AMD GPU is available (CUDA > ROCm > Metal > CPU)
+- Blocks which are not positive definite are filled with NaN as on CUDA (rocSOLVER leaves finite values)
+- The tests and benchmarks of the CUDA backend run on the device backend of the build (suites `Cuda*` or
+  `Rocm*`, `bench` solvers `3_BaSpaCho_ROCm`..., `InitBench -rocm`); new `CudaSolver`/`RocmSolver` tests of
+  the backend through `createSolver`
+- CI workflow `rocm.yml`: builds with ROCm 6.4, 7.2 and 10.2 for several GPU architectures
+
 ### Metal backend (Apple Silicon GPUs, float)
 - New `BackendMetal`, based on facebookresearch/baspacho#6 by Rob Taylor: sparse elimination, assembly,
   dense Cholesky, triangular solves and products (Metal Performance Shaders for large ones) on the GPU,

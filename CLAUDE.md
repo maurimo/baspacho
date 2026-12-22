@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-BaSpaCho (Batched Sparse Cholesky) is a high-performance direct solver for symmetric positive-definite sparse matrices. It implements supernodal Cholesky decomposition with CUDA and Metal support for batched GPU solving.
+BaSpaCho (Batched Sparse Cholesky) is a high-performance direct solver for symmetric positive-definite sparse matrices. It implements supernodal Cholesky decomposition with CUDA, ROCm and Metal support for batched GPU solving.
 
 ## Build Commands
 
@@ -16,6 +16,11 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBASPACHO_USE_CUBLAS=0
 **Configure (with CUDA):**
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_COMPILER=/usr/local/cuda/bin/nvcc
+```
+
+**Configure (with ROCm, AMD GPUs):**
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBASPACHO_USE_CUBLAS=0 -DBASPACHO_USE_ROCM=1
 ```
 
 **Configure (with Intel MKL):**
@@ -82,7 +87,7 @@ pixi run build_and_test # Full workflow
 - `factor()`: Cholesky factorization
 - `solve()`, `solveL()`, `solveLt()`: triangular solves
 - `factorUpTo()`, `solveLUpTo()`: partial factorization for marginals
-- Backends: `BackendRef`, `BackendFast`, `BackendCuda`, `BackendMetal`
+- Backends: `BackendRef`, `BackendFast`, `BackendCuda`, `BackendRocm`, `BackendMetal`
 
 ### Directory Structure
 
@@ -101,6 +106,8 @@ baspacho/
 - `BASPACHO_USE_METAL`: Enable Apple Metal support (default: OFF, macOS only, float only)
 - `BASPACHO_USE_BLAS`: Enable BLAS support (default: ON)
 - `BASPACHO_CUDA_ARCHS`: CUDA architectures ("detect", "torch", or explicit list like "60;70;75")
+- `BASPACHO_USE_ROCM`: Enable ROCm support for AMD GPUs (default: OFF; not together with CUDA)
+- `BASPACHO_ROCM_ARCHS`: ROCm GPU architectures ("detect" or explicit list like "gfx1100;gfx1151")
 - `BASPACHO_USE_SUITESPARSE_AMD`: Use SuiteSparse AMD instead of Eigen's implementation
 - `BASPACHO_BUILD_TESTS`: Build tests (default: ON)
 - `BASPACHO_BUILD_EXAMPLES`: Build examples/benchmarks (default: ON)
@@ -126,11 +133,26 @@ solver->factor(dataGpu.ptr());
 dataGpu.get(hostData);  // Copy back to CPU
 ```
 
-For double precision, use `BackendFast` (CPU with BLAS) or `BackendCuda` (NVIDIA GPU).
+For double precision, use `BackendFast` (CPU with BLAS), `BackendCuda` (NVIDIA GPU) or
+`BackendRocm` (AMD GPU).
 
 ### CUDA Backend (NVIDIA)
 
 The CUDA backend supports both float and double precision on NVIDIA GPUs with compute capability >= 6.0.
+
+### ROCm Backend (AMD)
+
+The ROCm backend (`BackendRocm`, float and double) is the CUDA backend compiled with HIP: the same
+sources (`MatOpsCuda.cu`, `CudaDefs.h`, `CudaAtomic.cuh`), with `CudaToHip.h` mapping the CUDA,
+cuBLAS and cuSOLVER names to HIP, hipBLAS and hipSOLVER. A build has either CUDA or ROCm. Changes
+to those sources must compile with both (ROCm-only code under `#ifdef BASPACHO_USE_ROCM`).
+
+The tests of the two backends are the same files (`tests/Cuda*Test.cpp`), with suites named after
+the backend of the build (`CudaFactor.*` or `RocmFactor.*`, see `testing/TestingDevice.h`):
+
+```bash
+ctest --test-dir build -R Rocm    # the device tests of a ROCm build
+```
 
 ## Dependencies
 
@@ -142,6 +164,7 @@ Fetched automatically by CMake:
 
 Optional external:
 - CUDA Toolkit (10.2+, architecture >=60 for double atomics)
+- ROCm (HIP compiler, hipBLAS, hipSOLVER; in `ROCM_PATH` or `/opt/rocm`)
 - CHOLMOD (SuiteSparse) - for benchmarking comparisons
 - AMD (SuiteSparse) - alternative reordering algorithm
 

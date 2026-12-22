@@ -163,8 +163,8 @@ class Solver {
    * The report is read from the diagonals of the diagonal blocks. An entry which is not finite in
    * a block below the diagonal is not attributed to its parameter: it reaches the diagonal of the
    * lumps eliminated later, and is reported there (or it gives NaN in the solution, if such a lump
-   * is in turn set aside). Supported by the CPU, CUDA and Metal backends (on Metal not for batches,
-   * as the other operations).
+   * is in turn set aside). Supported by the CPU, CUDA, ROCm and Metal backends (on Metal not for
+   * batches, as the other operations).
    */
   template <typename T>
   FactorReport factorChecked(T* data) const;
@@ -178,7 +178,7 @@ class Solver {
   template <typename T>
   FactorReport factorReport(const T* data, int64_t spanIndex = -1) const;
 
-  // batched versions (CUDA): one report per matrix of the batch
+  // batched versions (CUDA, ROCm): one report per matrix of the batch
   template <typename T>
   std::vector<FactorReport> factorChecked(std::vector<T*>* data) const;
 
@@ -261,7 +261,7 @@ class Solver {
    *
    * On the CPU backends the start spans may also be inside a sparse elimination range, which
    * `solveLFrom` does not support; as in the other solves, the parameters set aside by
-   * `factorChecked` are solved as zero. The other backends (CUDA, Metal) run one
+   * `factorChecked` are solved as zero. The other backends (CUDA, ROCm, Metal) run one
    * `solveLFrom`/`solveLtFrom` per group of columns with the same start, with its limits (no
    * start inside a sparse elimination range) and no gain over calling them directly.
    */

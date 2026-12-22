@@ -5,6 +5,9 @@
     <a href="https://github.com/maurimo/baspacho/actions/workflows/metal.yml">
         <img src="https://github.com/maurimo/baspacho/actions/workflows/metal.yml/badge.svg?branch=main" alt="Metal" height="20">
     </a>
+    <a href="https://github.com/maurimo/baspacho/actions/workflows/rocm.yml">
+        <img src="https://github.com/maurimo/baspacho/actions/workflows/rocm.yml/badge.svg?branch=main" alt="ROCm" height="20">
+    </a>
     <a href="https://github.com/facebookresearch/baspacho/blob/main/LICENSE">
         <img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License" height="20">
     </a>
@@ -29,8 +32,9 @@ libraries. It is designed with optimization libraries for Levenberg-Marquardt in
 at reducing part of the complexity offering the best tool for the job.
 Compared to the library currently considered state of the art (CHOLMOD from SuiteSparse) it
 supports:
-* **GPU acceleration with CUDA and Metal,** supporting NVIDIA GPUs (CUDA) and Apple Silicon
-(Metal). CUDA supports batching for differentiable optimization in Theseus library.
+* **GPU acceleration with CUDA, ROCm and Metal,** supporting NVIDIA GPUs (CUDA), AMD GPUs (ROCm)
+and Apple Silicon (Metal). CUDA and ROCm support batching for differentiable optimization in
+Theseus library.
 * **parallel elimination of independent sparse small elimination nodes,** essentially
 the operation done via "Schur-elimination trick" in mathematical optimization libraries such as Ceres.
 This is a workaround to the supernodal algorithm being a bad fit for the problem structure, so the
@@ -56,6 +60,8 @@ Libraries fetched automatical by build:
 
 Optional libraries:
 * CUDA toolkit (tested with CUDA 10.2/11.7), for NVIDIA GPU support. Disable with `-DBASPACHO_USE_CUBLAS=0`.
+* ROCm (HIP, hipBLAS, hipSOLVER; tested with ROCm 10.2), for AMD GPU support. Enable with
+`-DBASPACHO_USE_ROCM=1` (and `-DBASPACHO_USE_CUBLAS=0`).
 * Metal (macOS only), for Apple Silicon GPU support. Enable with `-DBASPACHO_USE_METAL=1`.
 * AMD, from SuiteSparse, can be used instead of Eigen for block reordering algorithm.
 * CHOLMOD, from SuiteSparse, used in benchmark as a reference for performance of sparse solvers.
@@ -97,6 +103,37 @@ The CUDA architectures can be specified with e.g. `-DBASPACHO_CUDA_ARCHS="60;70;
 which also supports the options 'detect' (default) which detects the installed GPU arch,
 and 'torch' which fills in the architectures supported by PyTorch and >=60 (see below).
 
+### ROCm (AMD GPUs)
+The ROCm backend (`BackendRocm`) runs on AMD GPUs, in single and double precision, with the same
+operations as the CUDA backend (batching included). It is built from the sources of the CUDA
+backend, compiled as HIP by the ROCm compiler and calling hipBLAS and hipSOLVER: a build has
+either CUDA or ROCm, not both.
+```
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBASPACHO_USE_CUBLAS=0 -DBASPACHO_USE_ROCM=1
+```
+ROCm is looked for in `ROCM_PATH` (CMake or environment variable, `/opt/rocm` if not set), and
+its clang is used as HIP compiler unless `CMAKE_HIP_COMPILER` is set.
+The GPU architectures can be specified with e.g. `-DBASPACHO_ROCM_ARCHS="gfx1100;gfx1151"`; the
+default 'detect' builds for the GPUs installed in the machine.
+
+Data is passed in device memory, as with CUDA, eg. with `DevMirror`:
+```cpp
+#include "baspacho/baspacho/RocmDefs.h"
+...
+Settings settings;
+settings.backend = BackendRocm;
+SolverPtr solver = createSolver(settings, paramSize, structure);
+
+DevMirror<double> dataGpu(data);  // copies the host vector to the GPU
+solver->factor(dataGpu.ptr);
+
+DevMirror<double> rhsGpu(rhs);
+solver->solve(dataGpu.ptr, rhsGpu.ptr, solver->order(), /* nRHS = */ 1);
+rhsGpu.get(rhs);  // copies the solution back
+```
+The tests and benchmarks of the CUDA backend run on the ROCm backend in a ROCm build (test
+suites `Rocm*`, `ctest --test-dir build -R Rocm`; `bench` solvers `3_BaSpaCho_ROCm`...).
+
 ### Metal (Apple Silicon)
 Metal support is available for macOS with Apple Silicon (M1/M2/M3/M4). To enable:
 ```
@@ -137,14 +174,14 @@ tiled kernels), instead of a few dependent dispatches per lump.
 ### Backend Selection
 The backend is chosen explicitly with `Settings::backend` (recommended): it determines the
 scalar types that can be used (Metal: float only) and where the data must live (host memory for
-`BackendFast`/`BackendRef`, CUDA device memory for `BackendCuda`, Metal buffers for
+`BackendFast`/`BackendRef`, device memory for `BackendCuda` and `BackendRocm`, Metal buffers for
 `BackendMetal`).
 
-`BackendAuto` picks the first backend, in the order CUDA > Metal > CPU (BLAS), that is compiled
+`BackendAuto` picks the first backend, in the order CUDA > ROCm > Metal > CPU (BLAS), that is compiled
 in and has a device available at runtime. Since the data must be allocated accordingly, query
 it first with `detectBestBackend()`:
 ```cpp
-BackendType backend = detectBestBackend();  // BackendCuda, BackendMetal or BackendFast
+BackendType backend = detectBestBackend();  // BackendCuda, BackendRocm, BackendMetal or BackendFast
 Settings settings;
 settings.backend = backend;
 SolverPtr solver = createSolver(settings, paramSize, structure);
@@ -250,9 +287,10 @@ and complete the solution of a linear system iteratively using PCG.
 ## Testing
 `ctest --test-dir build` runs the unit tests of the backends enabled in the build. GitHub Actions
 (`.github/workflows`) run them on every push: `ci.yml` builds and tests the CPU backends on Linux
-and macOS and checks that the CUDA backend compiles with several toolkits, `metal.yml` runs the
-Metal tests on the macOS runners (which expose a paravirtualized Apple GPU) and reports the
-measured accuracy and GPU timings.
+and macOS and checks that the CUDA backend compiles with several toolkits, `rocm.yml` does the same
+for the ROCm backend (the runners have no NVIDIA or AMD GPU: the `Cuda*` and `Rocm*` tests need a
+machine with one), `metal.yml` runs the Metal tests on the macOS runners (which expose a
+paravirtualized Apple GPU) and reports the measured accuracy and GPU timings.
 
 ## Possible future improvements:
 - [ ] handle singularity reporting size of non-SPD minor, possibly discard non-definite sparse-elim
@@ -306,7 +344,7 @@ factorization) run faster serial versions which sum in another order. `Settings:
 single-thread operations (up to 2-3x slower in the triangular solves) and of a model not fitted to many
 threads (set `Settings::computationModel` to choose it).
 * **GPU determinism**: assuming BLAS is deterministic, BaSpaCho will be 100% deterministic on the CPU, but
-not on CUDA or Metal if there is any "sparse elimination" set of parameters, because both factor and solve
+not on CUDA, ROCm or Metal if there is any "sparse elimination" set of parameters, because both factor and solve
 operations use atomic addition for parallelism on the GPU. Also, a CUDA architecture >=6 is needed for atomicAdd
 on double numbers (this is the compute hardware architecture and not the version of CUDA, arch >=6 means
 you need Tesla P100 or GTX 1080-family, or newer. See
@@ -314,4 +352,5 @@ you need Tesla P100 or GTX 1080-family, or newer. See
 Otherwise you will have to add define `CUDA_DOUBLE_ATOMIC_ADD_WORKAROUND` in order to enable the workaround
 in `CudaAtomic.cuh`.
 * **Metal precision**: The Metal backend only supports single-precision (float) due to Apple Silicon's
-limited FP64 support. Use `BackendFast` (CPU) or `BackendCuda` for double precision requirements.
+limited FP64 support. Use `BackendFast` (CPU), `BackendCuda` or `BackendRocm` for double precision
+requirements.
