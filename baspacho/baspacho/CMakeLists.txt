@@ -31,6 +31,12 @@ if(BASPACHO_USE_CUBLAS)
     endif()
 endif()
 
+if(BASPACHO_USE_ROCM)
+    # the sources of the CUDA backend, compiled with HIP (see CudaDefs.h)
+    list(APPEND BaSpaCho_sources RocmError.cpp MatOpsCuda.cu)
+    set_source_files_properties(MatOpsCuda.cu PROPERTIES LANGUAGE HIP)
+endif()
+
 if(BASPACHO_USE_METAL)
     # Metal backend uses Objective-C++ (.mm files)
     # We compile these as CXX with explicit -x objective-c++ flag
@@ -77,6 +83,14 @@ if(BASPACHO_USE_CUBLAS)
         set_target_properties(${BASPACHO_LIBRARY} PROPERTIES CUDA_ARCHITECTURES "${BASPACHO_RECENT_CUDA_ARCHITECTURES}")
     endif()
     target_compile_options(${BASPACHO_LIBRARY} PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:${CUDA_NVCC_FLAGS}>)
+endif()
+
+if(BASPACHO_USE_ROCM)
+    target_link_libraries(${BASPACHO_LIBRARY}
+                          hip::host
+                          roc::hipblas
+                          roc::hipsolver)
+    target_compile_options(${BASPACHO_LIBRARY} PRIVATE $<$<COMPILE_LANGUAGE:HIP>:${BASPACHO_HIP_FLAGS}>)
 endif()
 
 if(BASPACHO_USE_METAL)

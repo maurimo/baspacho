@@ -13,12 +13,12 @@
 #include <random>
 #include <sstream>
 #include "baspacho/baspacho/CoalescedBlockMatrix.h"
-#include "baspacho/baspacho/CudaDefs.h"
 #include "baspacho/baspacho/EliminationTree.h"
 #include "baspacho/baspacho/Solver.h"
 #include "baspacho/baspacho/SparseStructure.h"
 #include "baspacho/baspacho/Utils.h"
 #include "baspacho/testing/TestingUtils.h"
+#include "baspacho/tests/DeviceTestUtils.h"
 
 using namespace BaSpaCho;
 using namespace ::BaSpaCho::testing_utils;
@@ -110,12 +110,12 @@ void testPartialAddMv_Many(const std::function<OpsPtr()>& genOps) {
   }
 }
 
-TEST(CudaPartial, PartialAddMv_double) {
-  testPartialAddMv_Many<double>([] { return cudaOps(); });
+TEST(DEVICE_SUITE(Partial), PartialAddMv_double) {
+  testPartialAddMv_Many<double>([] { return deviceOps(); });
 }
 
-TEST(CudaPartial, PartialAddMv_float) {
-  testPartialAddMv_Many<float>([] { return cudaOps(); });
+TEST(DEVICE_SUITE(Partial), PartialAddMv_float) {
+  testPartialAddMv_Many<float>([] { return deviceOps(); });
 }
 
 template <typename T>
@@ -176,10 +176,10 @@ void testPseudoFactor_Many(const std::function<OpsPtr()>& genOps) {
   }
 }
 
-TEST(CudaPartial, testPseudoFactor_double) {
-  testPseudoFactor_Many<double>([] { return cudaOps(); });
+TEST(DEVICE_SUITE(Partial), testPseudoFactor_double) {
+  testPseudoFactor_Many<double>([] { return deviceOps(); });
 }
 
-TEST(CudaPartial, testPseudoFactor_float) {
-  testPseudoFactor_Many<float>([] { return cudaOps(); });
+TEST(DEVICE_SUITE(Partial), testPseudoFactor_float) {
+  testPseudoFactor_Many<float>([] { return deviceOps(); });
 }

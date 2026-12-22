@@ -7,12 +7,25 @@
 
 #pragma once
 
+// Device definitions of the CUDA backend, and of the ROCm backend (AMD GPUs), which is built from
+// the same sources compiled with HIP: in the ROCm build (see RocmDefs.h) the CUDA, cuBLAS and
+// cuSOLVER names below stand for their HIP, hipBLAS and hipSOLVER equivalents.
+#ifdef BASPACHO_USE_ROCM
+#include "baspacho/baspacho/CudaToHip.h"
+#define BASPACHO_DEVICE_API "HIP"
+#define BASPACHO_DEVICE_BLAS "hipBLAS"
+#define BASPACHO_DEVICE_SOLVER "hipSOLVER"
+#else
 #include <cublas_v2.h>
 #include <cuda.h>
 #include <cuda_runtime_api.h>
 #include <cusolverDn.h>
 #include <cusolverSp.h>
 #include <cusparse.h>
+#define BASPACHO_DEVICE_API "CUDA"
+#define BASPACHO_DEVICE_BLAS "CUBLAS"
+#define BASPACHO_DEVICE_SOLVER "CUSOLVER"
+#endif
 #include <cstdio>
 #include <stdexcept>
 #include <vector>
@@ -20,7 +33,9 @@
 namespace BaSpaCho {
 
 const char* cublasGetErrorEnum(cublasStatus_t error);
+#ifndef BASPACHO_USE_ROCM
 const char* cusparseGetErrorEnum(cusparseStatus_t error);
+#endif
 const char* cusolverGetErrorEnum(cusolverStatus_t error);
 
 }  // end namespace BaSpaCho
@@ -40,38 +55,39 @@ const char* cusolverGetErrorEnum(cusolverStatus_t error);
 #define BASPACHO_CUDA_WARN(kind, msg) \
   fprintf(stderr, "[%s:%d] %s Error: %s\n", __FILE__, __LINE__, kind, msg)
 
-#define cuCHECK(call)                                       \
-  do {                                                      \
-    cudaError_t err = (call);                               \
-    if (cudaSuccess != err) {                               \
-      BASPACHO_CUDA_FAIL("CUDA", cudaGetErrorString(err));  \
-    }                                                       \
+#define cuCHECK(call)                                                   \
+  do {                                                                  \
+    cudaError_t err = (call);                                           \
+    if (cudaSuccess != err) {                                           \
+      BASPACHO_CUDA_FAIL(BASPACHO_DEVICE_API, cudaGetErrorString(err)); \
+    }                                                                   \
   } while (0)
 
-#define cuWARN(call)                                        \
-  do {                                                      \
-    cudaError_t err = (call);                               \
-    if (cudaSuccess != err) {                               \
-      BASPACHO_CUDA_WARN("CUDA", cudaGetErrorString(err));  \
-    }                                                       \
+#define cuWARN(call)                                                    \
+  do {                                                                  \
+    cudaError_t err = (call);                                           \
+    if (cudaSuccess != err) {                                           \
+      BASPACHO_CUDA_WARN(BASPACHO_DEVICE_API, cudaGetErrorString(err)); \
+    }                                                                   \
   } while (0)
 
-#define cublasCHECK(call)                                                       \
-  do {                                                                          \
-    cublasStatus_t status = (call);                                             \
-    if (CUBLAS_STATUS_SUCCESS != status) {                                      \
-      BASPACHO_CUDA_FAIL("CUBLAS", ::BaSpaCho::cublasGetErrorEnum(status));     \
-    }                                                                           \
+#define cublasCHECK(call)                                                               \
+  do {                                                                                  \
+    cublasStatus_t status = (call);                                                     \
+    if (CUBLAS_STATUS_SUCCESS != status) {                                              \
+      BASPACHO_CUDA_FAIL(BASPACHO_DEVICE_BLAS, ::BaSpaCho::cublasGetErrorEnum(status)); \
+    }                                                                                   \
   } while (0)
 
-#define cublasWARN(call)                                                        \
-  do {                                                                          \
-    cublasStatus_t status = (call);                                             \
-    if (CUBLAS_STATUS_SUCCESS != status) {                                      \
-      BASPACHO_CUDA_WARN("CUBLAS", ::BaSpaCho::cublasGetErrorEnum(status));     \
-    }                                                                           \
+#define cublasWARN(call)                                                                \
+  do {                                                                                  \
+    cublasStatus_t status = (call);                                                     \
+    if (CUBLAS_STATUS_SUCCESS != status) {                                              \
+      BASPACHO_CUDA_WARN(BASPACHO_DEVICE_BLAS, ::BaSpaCho::cublasGetErrorEnum(status)); \
+    }                                                                                   \
   } while (0)
 
+#ifndef BASPACHO_USE_ROCM
 #define cusparseCHECK(call)                                                     \
   do {                                                                          \
     cusparseStatus_t status = (call);                                           \
@@ -79,28 +95,29 @@ const char* cusolverGetErrorEnum(cusolverStatus_t error);
       BASPACHO_CUDA_FAIL("CUSPARSE", ::BaSpaCho::cusparseGetErrorEnum(status)); \
     }                                                                           \
   } while (0)
+#endif
 
-#define cusolverCHECK(call)                                                     \
-  do {                                                                          \
-    cusolverStatus_t status = (call);                                           \
-    if (CUSOLVER_STATUS_SUCCESS != status) {                                    \
-      BASPACHO_CUDA_FAIL("CUSOLVER", ::BaSpaCho::cusolverGetErrorEnum(status)); \
-    }                                                                           \
+#define cusolverCHECK(call)                                                                 \
+  do {                                                                                      \
+    cusolverStatus_t status = (call);                                                       \
+    if (CUSOLVER_STATUS_SUCCESS != status) {                                                \
+      BASPACHO_CUDA_FAIL(BASPACHO_DEVICE_SOLVER, ::BaSpaCho::cusolverGetErrorEnum(status)); \
+    }                                                                                       \
   } while (0)
 
-#define cusolverWARN(call)                                                      \
-  do {                                                                          \
-    cusolverStatus_t status = (call);                                           \
-    if (CUSOLVER_STATUS_SUCCESS != status) {                                    \
-      BASPACHO_CUDA_WARN("CUSOLVER", ::BaSpaCho::cusolverGetErrorEnum(status)); \
-    }                                                                           \
+#define cusolverWARN(call)                                                                  \
+  do {                                                                                      \
+    cusolverStatus_t status = (call);                                                       \
+    if (CUSOLVER_STATUS_SUCCESS != status) {                                                \
+      BASPACHO_CUDA_WARN(BASPACHO_DEVICE_SOLVER, ::BaSpaCho::cusolverGetErrorEnum(status)); \
+    }                                                                                       \
   } while (0)
 
-#define CHECK_ALLOCATION(ptr, size)                         \
-  do {                                                      \
-    if (ptr == nullptr) {                                   \
-      BASPACHO_CUDA_FAIL("CUDA", "allocation failed");      \
-    }                                                       \
+#define CHECK_ALLOCATION(ptr, size)                                 \
+  do {                                                              \
+    if (ptr == nullptr) {                                           \
+      BASPACHO_CUDA_FAIL(BASPACHO_DEVICE_API, "allocation failed"); \
+    }                                                               \
   } while (0)
 
 // utility class to mirror an std::vector on the gpu

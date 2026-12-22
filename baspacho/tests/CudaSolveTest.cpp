@@ -13,12 +13,12 @@
 #include <random>
 #include <sstream>
 #include "baspacho/baspacho/CoalescedBlockMatrix.h"
-#include "baspacho/baspacho/CudaDefs.h"
 #include "baspacho/baspacho/EliminationTree.h"
 #include "baspacho/baspacho/Solver.h"
 #include "baspacho/baspacho/SparseStructure.h"
 #include "baspacho/baspacho/Utils.h"
 #include "baspacho/testing/TestingUtils.h"
+#include "baspacho/tests/DeviceTestUtils.h"
 
 using namespace BaSpaCho;
 using namespace ::BaSpaCho::testing_utils;
@@ -77,9 +77,9 @@ void testSolveL(OpsPtr&& ops, int nRHS = 1) {
               0, Epsilon<T>::value);
 }
 
-TEST(CudaSolve, SolveL_double) { testSolveL<double>(cudaOps(), 5); }
+TEST(DEVICE_SUITE(Solve), SolveL_double) { testSolveL<double>(deviceOps(), 5); }
 
-TEST(CudaSolve, SolveL_float) { testSolveL<float>(cudaOps(), 5); }
+TEST(DEVICE_SUITE(Solve), SolveL_float) { testSolveL<float>(deviceOps(), 5); }
 
 template <typename T>
 void testSolveLt(OpsPtr&& ops, int nRHS = 1) {
@@ -117,9 +117,9 @@ void testSolveLt(OpsPtr&& ops, int nRHS = 1) {
               0, Epsilon<T>::value);
 }
 
-TEST(CudaSolve, SolveLt_double) { testSolveLt<double>(cudaOps(), 5); }
+TEST(DEVICE_SUITE(Solve), SolveLt_double) { testSolveLt<double>(deviceOps(), 5); }
 
-TEST(CudaSolve, SolveLt_float) { testSolveLt<float>(cudaOps(), 5); }
+TEST(DEVICE_SUITE(Solve), SolveLt_float) { testSolveLt<float>(deviceOps(), 5); }
 
 template <typename T>
 void testSolveLt_SparseElimAndFactor_Many(const std::function<OpsPtr()>& genOps, int nRHS) {
@@ -170,12 +170,12 @@ void testSolveLt_SparseElimAndFactor_Many(const std::function<OpsPtr()>& genOps,
   }
 }
 
-TEST(CudaSolve, SolveLt_SparseElimAndFactor_Many_Blas_double) {
-  testSolveLt_SparseElimAndFactor_Many<double>([] { return cudaOps(); }, 5);
+TEST(DEVICE_SUITE(Solve), SolveLt_SparseElimAndFactor_Many_Blas_double) {
+  testSolveLt_SparseElimAndFactor_Many<double>([] { return deviceOps(); }, 5);
 }
 
-TEST(CudaSolve, SolveLt_SparseElimAndFactor_Many_Blas_float) {
-  testSolveLt_SparseElimAndFactor_Many<float>([] { return cudaOps(); }, 5);
+TEST(DEVICE_SUITE(Solve), SolveLt_SparseElimAndFactor_Many_Blas_float) {
+  testSolveLt_SparseElimAndFactor_Many<float>([] { return deviceOps(); }, 5);
 }
 
 template <typename T>
@@ -227,10 +227,10 @@ void testSolveL_SparseElimAndFactor_Many(const std::function<OpsPtr()>& genOps, 
   }
 }
 
-TEST(CudaSolve, SolveL_SparseElimAndFactor_Many_double) {
-  testSolveL_SparseElimAndFactor_Many<double>([] { return cudaOps(); }, 5);
+TEST(DEVICE_SUITE(Solve), SolveL_SparseElimAndFactor_Many_double) {
+  testSolveL_SparseElimAndFactor_Many<double>([] { return deviceOps(); }, 5);
 }
 
-TEST(CudaSolve, SolveL_SparseElimAndFactor_Many_float) {
-  testSolveL_SparseElimAndFactor_Many<float>([] { return cudaOps(); }, 5);
+TEST(DEVICE_SUITE(Solve), SolveL_SparseElimAndFactor_Many_float) {
+  testSolveL_SparseElimAndFactor_Many<float>([] { return deviceOps(); }, 5);
 }

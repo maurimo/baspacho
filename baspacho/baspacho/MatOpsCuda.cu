@@ -5,8 +5,12 @@
  * LICENSE file in the root directory of this source tree.
  */
 
+// This file is also the source of the ROCm backend (AMD GPUs), compiled with HIP when
+// BASPACHO_USE_ROCM is defined (see CudaDefs.h, CudaToHip.h)
+#ifndef BASPACHO_USE_ROCM
 #pragma nv_diag_suppress 20236
 #pragma nv_diag_suppress 20012
+#endif
 
 #include <chrono>
 #include <iostream>
@@ -407,6 +411,28 @@ struct Batched {
   }
 };
 
+#ifdef BASPACHO_USE_ROCM
+// rocSOLVER, as LAPACK, stops at the failed pivot of a block which is not positive definite, and
+// leaves finite values there (while cuSOLVER leaves NaN): the block is filled with NaN, as on
+// the other backends (see markFailedFactor in MatOpsCpuBase.h), so that the failure shows in the
+// factor. One thread per column of the block (of each matrix of the batch).
+template <typename TT, typename B>
+__global__ static void markFailedPotrf_kernel(const int* info, TT* dataB, int64_t n, B batch) {
+  if (!batch.verify()) {
+    return;
+  }
+  int64_t j = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+  if (j >= n || info[batch.index()] == 0) {
+    return;
+  }
+  using T = remove_cv_t<remove_reference_t<decltype(batch.get(dataB)[0])>>;
+  T* col = batch.get(dataB) + j * n;
+  for (int64_t i = 0; i < n; i++) {
+    col[i] = std::numeric_limits<T>::quiet_NaN();
+  }
+}
+#endif  // BASPACHO_USE_ROCM
+
 // spanToChainOffset[span] = offset of the chain of row `span` in the target lump's column, for the
 // chains [chainBegin, chainEnd) of the column (entries of other spans are left as they are)
 __global__ static void spanToChainOffset_kernel(const int64_t* chainRowSpan,
@@ -633,6 +659,12 @@ void CudaNumericCtx<double>::potrf(int64_t n, double* data, int64_t offA) {
   cusolverCHECK(cusolverDnDpotrf(sym.cusolverDnH, CUBLAS_FILL_MODE_UPPER, n, data + offA, n,
                                  devTempBuffer.ptr, workspaceSize, devPotrfSingIndex.ptr));
   // not positive definite: cuSOLVER leaves NaN in the block (CudaFactor.NotPositiveDefinite)
+#ifdef BASPACHO_USE_ROCM
+  int wgs = 32;
+  int numGroups = (n + wgs - 1) / wgs;
+  markFailedPotrf_kernel<double>
+      <<<numGroups, wgs>>>(devPotrfSingIndex.ptr, data + offA, n, Plain{});
+#endif
 }
 
 template <>
@@ -652,6 +684,11 @@ void CudaNumericCtx<float>::potrf(int64_t n, float* data, int64_t offA) {
   cusolverCHECK(cusolverDnSpotrf(sym.cusolverDnH, CUBLAS_FILL_MODE_UPPER, n, data + offA, n,
                                  devTempBuffer.ptr, workspaceSize, devPotrfSingIndex.ptr));
   // not positive definite: cuSOLVER leaves NaN in the block (CudaFactor.NotPositiveDefinite)
+#ifdef BASPACHO_USE_ROCM
+  int wgs = 32;
+  int numGroups = (n + wgs - 1) / wgs;
+  markFailedPotrf_kernel<float><<<numGroups, wgs>>>(devPotrfSingIndex.ptr, data + offA, n, Plain{});
+#endif
 }
 
 template <>
@@ -889,6 +926,15 @@ void CudaNumericCtx<vector<double*>>::potrf(int64_t n, vector<double*>* data, in
 
   cusolverCHECK(cusolverDnDpotrfBatched(sym.cusolverDnH, CUBLAS_FILL_MODE_UPPER, n, devPtrsA.ptr, n,
                                         devPotrfSingIndex.ptr, data->size()));
+#ifdef BASPACHO_USE_ROCM
+  int wgs = 32;
+  int numGroups = (n + wgs - 1) / wgs;
+  dim3 gridDim(numGroups, data->size());
+  dim3 blockDim(wgs, 1);
+  markFailedPotrf_kernel<double*>
+      <<<gridDim, blockDim>>>(devPotrfSingIndex.ptr, devPtrsA.ptr, n,
+                              Batched{.batchSize = (int)data->size(), .batchIndex = 0});
+#endif
 }
 
 template <>
@@ -899,6 +945,15 @@ void CudaNumericCtx<vector<float*>>::potrf(int64_t n, vector<float*>* data, int6
 
   cusolverCHECK(cusolverDnSpotrfBatched(sym.cusolverDnH, CUBLAS_FILL_MODE_UPPER, n, devPtrsA.ptr, n,
                                         devPotrfSingIndex.ptr, data->size()));
+#ifdef BASPACHO_USE_ROCM
+  int wgs = 32;
+  int numGroups = (n + wgs - 1) / wgs;
+  dim3 gridDim(numGroups, data->size());
+  dim3 blockDim(wgs, 1);
+  markFailedPotrf_kernel<float*>
+      <<<gridDim, blockDim>>>(devPotrfSingIndex.ptr, devPtrsA.ptr, n,
+                              Batched{.batchSize = (int)data->size(), .batchIndex = 0});
+#endif
 }
 
 template <>
@@ -1637,15 +1692,23 @@ SolveCtxBase* CudaSymbolicCtx::createSolveCtxForType(type_index tIdx, int nRHS, 
   }
 }
 
-OpsPtr cudaOps() { return OpsPtr(new CudaOps); }
-
-bool cudaDeviceAvailable() {
+static bool deviceAvailable() {
   int count = 0;
   if (cudaGetDeviceCount(&count) != cudaSuccess) {
-    cudaGetLastError();  // clear the error (eg. no driver)
+    (void)cudaGetLastError();  // clear the error (eg. no driver)
     return false;
   }
   return count > 0;
 }
+
+#ifdef BASPACHO_USE_ROCM
+OpsPtr rocmOps() { return OpsPtr(new CudaOps); }
+
+bool rocmDeviceAvailable() { return deviceAvailable(); }
+#else
+OpsPtr cudaOps() { return OpsPtr(new CudaOps); }
+
+bool cudaDeviceAvailable() { return deviceAvailable(); }
+#endif
 
 }  // end namespace BaSpaCho

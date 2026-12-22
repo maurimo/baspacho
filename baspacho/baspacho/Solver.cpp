@@ -1243,11 +1243,16 @@ static void leadingColumnsOfPermuted(const SparseStructure& ss, const vector<int
 }
 
 BackendType detectBestBackend() {
-  // Priority: CUDA > Metal > Fast (CPU), among the backends compiled in and with a device
+  // Priority: CUDA > ROCm > Metal > Fast (CPU), among the backends compiled in and with a device
   // available at runtime
 #ifdef BASPACHO_USE_CUBLAS
   if (cudaDeviceAvailable()) {
     return BackendCuda;
+  }
+#endif
+#ifdef BASPACHO_USE_ROCM
+  if (rocmDeviceAvailable()) {
+    return BackendRocm;
   }
 #endif
 #ifdef BASPACHO_USE_METAL
@@ -1265,7 +1270,7 @@ const ComputationModel& defaultComputationModel(BackendType backend, int numThre
   if (backend == BackendMetal) {
     return ComputationModel::model_Metal_CI_paravirtual;
   }
-  if (backend == BackendCuda) {
+  if (backend == BackendCuda || backend == BackendRocm) {
     return ComputationModel::model_Cuda135_2080Ti;
   }
   // the threads change the costs of the BLAS operations (small ones pay for the threading, large
@@ -1292,6 +1297,13 @@ OpsPtr getBackend(const Settings& settings) {
     return cudaOps();
 #else
     std::cerr << "Baspacho: CUDA not enabled at compile time" << std::endl;
+    abort();
+#endif
+  } else if (backend == BackendRocm) {
+#ifdef BASPACHO_USE_ROCM
+    return rocmOps();
+#else
+    std::cerr << "Baspacho: ROCm not enabled at compile time" << std::endl;
     abort();
 #endif
   } else if (backend == BackendMetal) {
@@ -1411,7 +1423,7 @@ SolverPtr createSolver(const Settings& settings, const std::vector<int64_t>& par
   // validated on Metal hardware), and with a given model that Fast cannot use (negative
   // coefficients, as the defaults of the previous versions)
   BackendType backend = settings.backend == BackendAuto ? detectBestBackend() : settings.backend;
-  bool gpu = backend == BackendCuda || backend == BackendMetal;
+  bool gpu = backend == BackendCuda || backend == BackendRocm || backend == BackendMetal;
   AnalysisMode analysis = settings.analysis;
   if (analysis == AnalysisAuto) {
     bool modelOk = !settings.computationModel || settings.computationModel->isNonNegative();

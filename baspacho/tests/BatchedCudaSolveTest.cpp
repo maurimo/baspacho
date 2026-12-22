@@ -13,12 +13,12 @@
 #include <random>
 #include <sstream>
 #include "baspacho/baspacho/CoalescedBlockMatrix.h"
-#include "baspacho/baspacho/CudaDefs.h"
 #include "baspacho/baspacho/EliminationTree.h"
 #include "baspacho/baspacho/Solver.h"
 #include "baspacho/baspacho/SparseStructure.h"
 #include "baspacho/baspacho/Utils.h"
 #include "baspacho/testing/TestingUtils.h"
+#include "baspacho/tests/DeviceTestUtils.h"
 
 using namespace BaSpaCho;
 using namespace ::BaSpaCho::testing_utils;
@@ -95,9 +95,9 @@ void testBatchedSolveL(OpsPtr&& ops, int nRHS = 1, int batchSize = 8) {
   }
 }
 
-TEST(BatchedCudaSolve, SolveL_double) { testBatchedSolveL<double>(cudaOps(), 5, 8); }
+TEST(BATCHED_DEVICE_SUITE(Solve), SolveL_double) { testBatchedSolveL<double>(deviceOps(), 5, 8); }
 
-TEST(BatchedCudaSolve, SolveL_float) { testBatchedSolveL<float>(cudaOps(), 5, 8); }
+TEST(BATCHED_DEVICE_SUITE(Solve), SolveL_float) { testBatchedSolveL<float>(deviceOps(), 5, 8); }
 
 template <typename T>
 void testBatchedSolveLt(OpsPtr&& ops, int nRHS = 1, int batchSize = 8) {
@@ -164,9 +164,9 @@ void testBatchedSolveLt(OpsPtr&& ops, int nRHS = 1, int batchSize = 8) {
   }
 }
 
-TEST(BatchedCudaSolve, SolveLt_double) { testBatchedSolveLt<double>(cudaOps(), 5, 8); }
+TEST(BATCHED_DEVICE_SUITE(Solve), SolveLt_double) { testBatchedSolveLt<double>(deviceOps(), 5, 8); }
 
-TEST(BatchedCudaSolve, SolveLt_float) { testBatchedSolveLt<float>(cudaOps(), 5, 8); }
+TEST(BATCHED_DEVICE_SUITE(Solve), SolveLt_float) { testBatchedSolveLt<float>(deviceOps(), 5, 8); }
 
 template <typename T>
 void testBatchedSolveLt_SparseElimAndFactor_Many(const std::function<OpsPtr()>& genOps, int nRHS,
@@ -240,12 +240,12 @@ void testBatchedSolveLt_SparseElimAndFactor_Many(const std::function<OpsPtr()>& 
   }
 }
 
-TEST(BatchedCudaSolve, SolveLt_SparseElimAndFactor_Many_Blas_double) {
-  testBatchedSolveLt_SparseElimAndFactor_Many<double>([] { return cudaOps(); }, 5, 8);
+TEST(BATCHED_DEVICE_SUITE(Solve), SolveLt_SparseElimAndFactor_Many_Blas_double) {
+  testBatchedSolveLt_SparseElimAndFactor_Many<double>([] { return deviceOps(); }, 5, 8);
 }
 
-TEST(BatchedCudaSolve, SolveLt_SparseElimAndFactor_Many_Blas_float) {
-  testBatchedSolveLt_SparseElimAndFactor_Many<float>([] { return cudaOps(); }, 5, 8);
+TEST(BATCHED_DEVICE_SUITE(Solve), SolveLt_SparseElimAndFactor_Many_Blas_float) {
+  testBatchedSolveLt_SparseElimAndFactor_Many<float>([] { return deviceOps(); }, 5, 8);
 }
 
 template <typename T>
@@ -317,12 +317,12 @@ void testBatchedSolveL_SparseElimAndFactor_Many(const std::function<OpsPtr()>& g
   }
 }
 
-TEST(BatchedCudaSolve, SolveL_SparseElimAndFactor_Many_double) {
-  testBatchedSolveL_SparseElimAndFactor_Many<double>([] { return cudaOps(); }, 5, 8);
+TEST(BATCHED_DEVICE_SUITE(Solve), SolveL_SparseElimAndFactor_Many_double) {
+  testBatchedSolveL_SparseElimAndFactor_Many<double>([] { return deviceOps(); }, 5, 8);
 }
 
-TEST(BatchedCudaSolve, SolveL_SparseElimAndFactor_Many_float) {
-  testBatchedSolveL_SparseElimAndFactor_Many<float>([] { return cudaOps(); }, 5, 8);
+TEST(BATCHED_DEVICE_SUITE(Solve), SolveL_SparseElimAndFactor_Many_float) {
+  testBatchedSolveL_SparseElimAndFactor_Many<float>([] { return deviceOps(); }, 5, 8);
 }
 
 // Batched ops on an empty batch are no-ops (no kernel launched with an empty grid, which would
@@ -340,7 +340,7 @@ void testEmptyBatch() {
   CoalescedBlockMatrixSkel factorSkel(et.computeSpanStart(), et.lumpToSpan, et.colStart,
                                       et.rowParam);
   ASSERT_GE(et.sparseElimRanges.size(), 2);
-  Solver solver(move(factorSkel), move(et.sparseElimRanges), {}, cudaOps());
+  Solver solver(move(factorSkel), move(et.sparseElimRanges), {}, deviceOps());
   int order = solver.order();
   int64_t mid = solver.skel().lumpToSpan[solver.skel().numLumps() / 2];
 
@@ -389,6 +389,6 @@ void testEmptyBatch() {
   }
 }
 
-TEST(BatchedCudaSolve, EmptyBatch_double) { testEmptyBatch<double>(); }
+TEST(BATCHED_DEVICE_SUITE(Solve), EmptyBatch_double) { testEmptyBatch<double>(); }
 
-TEST(BatchedCudaSolve, EmptyBatch_float) { testEmptyBatch<float>(); }
+TEST(BATCHED_DEVICE_SUITE(Solve), EmptyBatch_float) { testEmptyBatch<float>(); }

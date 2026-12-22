@@ -7,6 +7,11 @@
 
 #pragma once
 
+#ifdef BASPACHO_USE_ROCM
+// ROCm build (the same sources compiled with HIP): `atomicAdd` must be declared before the
+// templates below, with CUDA it is a builtin of the compiler
+#include <hip/hip_runtime.h>
+#endif
 #include <type_traits>
 
 /**

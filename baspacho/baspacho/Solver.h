@@ -436,7 +436,7 @@ using SolverPtr = std::unique_ptr<Solver>;
 
 /**
  * The backend type selectes the engine that will be used for numerical operations. Note that
- * device (Cuda/Metal) engines will expect memory allocated on the device, and will crash when
+ * device (Cuda/Rocm/Metal) engines will expect memory allocated on the device, and will crash when
  * provided data on the CPU. Ref/Blas engines in the other hand will only work with CPU data.
  **/
 enum BackendType {
@@ -444,6 +444,7 @@ enum BackendType {
   BackendFast,   // CPU with BLAS (recommended for CPU)
   BackendCuda,   // NVIDIA GPU with cuBLAS (float and double)
   BackendMetal,  // Apple Metal GPU backend (macOS, float only)
+  BackendRocm,   // AMD GPU with ROCm: HIP, hipBLAS (float and double)
   BackendAuto,   // Automatically select best available backend
 };
 
@@ -452,8 +453,9 @@ enum BackendType {
  *
  * Priority order:
  * 1. CUDA (if compiled with BASPACHO_USE_CUBLAS and GPU available)
- * 2. Metal (if compiled with BASPACHO_USE_METAL and a Metal device is available)
- * 3. Fast (CPU with BLAS, always available)
+ * 2. ROCm (if compiled with BASPACHO_USE_ROCM and an AMD GPU is available)
+ * 3. Metal (if compiled with BASPACHO_USE_METAL and a Metal device is available)
+ * 4. Fast (CPU with BLAS, always available)
  *
  * @return BackendType The detected best backend (never returns BackendAuto or BackendRef)
  */

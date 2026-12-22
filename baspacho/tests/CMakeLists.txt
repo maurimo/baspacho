@@ -21,7 +21,7 @@ add_baspacho_test(ThreadIndependenceTest ThreadIndependenceTest.cpp)
 add_baspacho_test(PartialSolveManyTest PartialSolveManyTest.cpp)
 add_baspacho_test(SelectedInverseTest SelectedInverseTest.cpp)
 
-if(BASPACHO_USE_CUBLAS)
+if(BASPACHO_USE_CUBLAS OR BASPACHO_USE_ROCM)
 add_baspacho_test(CudaFactorTest CudaFactorTest.cpp)
 add_baspacho_test(CudaSolveTest CudaSolveTest.cpp)
 add_baspacho_test(BatchedCudaFactorTest BatchedCudaFactorTest.cpp)

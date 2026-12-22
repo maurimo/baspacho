@@ -13,12 +13,12 @@
 #include <random>
 #include <sstream>
 #include "baspacho/baspacho/CoalescedBlockMatrix.h"
-#include "baspacho/baspacho/CudaDefs.h"
 #include "baspacho/baspacho/EliminationTree.h"
 #include "baspacho/baspacho/Solver.h"
 #include "baspacho/baspacho/SparseStructure.h"
 #include "baspacho/baspacho/Utils.h"
 #include "baspacho/testing/TestingUtils.h"
+#include "baspacho/tests/DeviceTestUtils.h"
 
 using namespace BaSpaCho;
 using namespace ::BaSpaCho::testing_utils;
@@ -85,11 +85,13 @@ void testBatchedCoalescedFactor(OpsPtr&& ops, int batchSize) {
   }
 }
 
-TEST(BatchedCudaFactor, CoalescedFactor_double) {
-  testBatchedCoalescedFactor<double>(cudaOps(), 8);
+TEST(BATCHED_DEVICE_SUITE(Factor), CoalescedFactor_double) {
+  testBatchedCoalescedFactor<double>(deviceOps(), 8);
 }
 
-TEST(BatchedCudaFactor, CoalescedFactor_float) { testBatchedCoalescedFactor<float>(cudaOps(), 8); }
+TEST(BATCHED_DEVICE_SUITE(Factor), CoalescedFactor_float) {
+  testBatchedCoalescedFactor<float>(deviceOps(), 8);
+}
 
 template <typename T>
 void testBatchedCoalescedFactor_Many(const std::function<OpsPtr()>& genOps) {
@@ -149,12 +151,12 @@ void testBatchedCoalescedFactor_Many(const std::function<OpsPtr()>& genOps) {
   }
 }
 
-TEST(BatchedCudaFactor, CoalescedFactor_Many_double) {
-  testBatchedCoalescedFactor_Many<double>([] { return cudaOps(); });
+TEST(BATCHED_DEVICE_SUITE(Factor), CoalescedFactor_Many_double) {
+  testBatchedCoalescedFactor_Many<double>([] { return deviceOps(); });
 }
 
-TEST(BatchedCudaFactor, CoalescedFactor_Many_float) {
-  testBatchedCoalescedFactor_Many<float>([] { return cudaOps(); });
+TEST(BATCHED_DEVICE_SUITE(Factor), CoalescedFactor_Many_float) {
+  testBatchedCoalescedFactor_Many<float>([] { return deviceOps(); });
 }
 
 template <typename T>
@@ -222,12 +224,12 @@ void testBatchedSparseElim_Many(const std::function<OpsPtr()>& genOps) {
   }
 }
 
-TEST(BatchedCudaFactor, SparseElim_Many_double) {
-  testBatchedSparseElim_Many<double>([] { return cudaOps(); });
+TEST(BATCHED_DEVICE_SUITE(Factor), SparseElim_Many_double) {
+  testBatchedSparseElim_Many<double>([] { return deviceOps(); });
 }
 
-TEST(BatchedCudaFactor, SparseElim_Many_float) {
-  testBatchedSparseElim_Many<float>([] { return cudaOps(); });
+TEST(BATCHED_DEVICE_SUITE(Factor), SparseElim_Many_float) {
+  testBatchedSparseElim_Many<float>([] { return deviceOps(); });
 }
 
 template <typename T>
@@ -292,10 +294,10 @@ void testBatchedSparseElimAndFactor_Many(const std::function<OpsPtr()>& genOps) 
   }
 }
 
-TEST(BatchedCudaFactor, SparseElimAndFactor_Many_double) {
-  testBatchedSparseElimAndFactor_Many<double>([] { return cudaOps(); });
+TEST(BATCHED_DEVICE_SUITE(Factor), SparseElimAndFactor_Many_double) {
+  testBatchedSparseElimAndFactor_Many<double>([] { return deviceOps(); });
 }
 
-TEST(BatchedCudaFactor, SparseElimAndFactor_Many_float) {
-  testBatchedSparseElimAndFactor_Many<float>([] { return cudaOps(); });
+TEST(BATCHED_DEVICE_SUITE(Factor), SparseElimAndFactor_Many_float) {
+  testBatchedSparseElimAndFactor_Many<float>([] { return deviceOps(); });
 }

@@ -297,6 +297,13 @@ OpsPtr cudaOps();
 bool cudaDeviceAvailable();
 #endif
 
+#ifdef BASPACHO_USE_ROCM
+OpsPtr rocmOps();
+
+// true if a ROCm (AMD GPU) device is available at runtime
+bool rocmDeviceAvailable();
+#endif
+
 #ifdef BASPACHO_USE_METAL
 OpsPtr metalOps();
 

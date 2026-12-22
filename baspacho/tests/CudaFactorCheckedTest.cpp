@@ -7,8 +7,8 @@
 
 #include <gtest/gtest.h>
 #include <numeric>
-#include "baspacho/baspacho/CudaDefs.h"
 #include "baspacho/baspacho/Solver.h"
+#include "baspacho/tests/DeviceTestUtils.h"
 #include "baspacho/tests/FactorCheckedTestUtils.h"
 
 using namespace BaSpaCho;
@@ -16,7 +16,7 @@ using namespace ::BaSpaCho::testing_utils;
 using namespace factor_checked_test;
 using namespace std;
 
-static const std::function<OpsPtr()> kCudaOps = [] { return cudaOps(); };
+static const std::function<OpsPtr()> kCudaOps = [] { return deviceOps(); };
 
 // factors `origData` on the device with `factorChecked`, expecting the spans in `setAside` to be
 // set aside, and checks the report, the queries on the factor and the solutions
@@ -72,7 +72,7 @@ static void checkSetAsideCuda(const Solver& solver, const vector<T>& origData,
 }
 
 // on a positive definite matrix the checked factor is the plain factor, and reports success
-TEST(CudaFactorChecked, SameFactorAsPlainFactor) {
+TEST(DEVICE_SUITE(FactorChecked), SameFactorAsPlainFactor) {
   SolverPtr solver = makeSolver(kCudaOps, 3);
   vector<double> data = randomSpdData<double>(solver->skel(), 5);
   DevMirror<double> plainGpu(data), checkedGpu(data);
@@ -115,17 +115,17 @@ void testSetAsideSolvesReducedSystem() {
   checkSetAsideCuda(*solver, data, spans, "mixed");
 }
 
-TEST(CudaFactorChecked, SetAsideSolvesReducedSystem_double) {
+TEST(DEVICE_SUITE(FactorChecked), SetAsideSolvesReducedSystem_double) {
   testSetAsideSolvesReducedSystem<double>();
 }
 
-TEST(CudaFactorChecked, SetAsideSolvesReducedSystem_float) {
+TEST(DEVICE_SUITE(FactorChecked), SetAsideSolvesReducedSystem_float) {
   testSetAsideSolvesReducedSystem<float>();
 }
 
 // a parameter of the second sparse elimination range, whose block fails after the first range was
 // eliminated into it (see FactorChecked.SetAsideInSecondRange)
-TEST(CudaFactorChecked, SetAsideInSecondRange) {
+TEST(DEVICE_SUITE(FactorChecked), SetAsideInSecondRange) {
   SolverPtr solver = makeTwoLevelSolver(kCudaOps);
   const CoalescedBlockMatrixSkel& skel = solver->skel();
   vector<double> data = randomSpdData<double>(skel, 5);
@@ -143,7 +143,7 @@ TEST(CudaFactorChecked, SetAsideInSecondRange) {
 }
 
 // a failure after the sparse elimination ranges is reported with its lump, and spoils the factor
-TEST(CudaFactorChecked, FailureInDensePartReported) {
+TEST(DEVICE_SUITE(FactorChecked), FailureInDensePartReported) {
   for (const auto& [kindName, kind] : kBadBlocks) {
     SolverPtr solver = makeSolver(kCudaOps, 3, {0, 60}, /* largeGrid = */ true);
     const CoalescedBlockMatrixSkel& skel = solver->skel();
@@ -169,7 +169,7 @@ TEST(CudaFactorChecked, FailureInDensePartReported) {
 
 // `factor` is unchanged: a bad block in the sparse elimination range spoils the factor, and is
 // never taken for a parameter set aside (a zero block gives a zero first pivot)
-TEST(CudaFactorChecked, PlainFactorDoesNotSetAside) {
+TEST(DEVICE_SUITE(FactorChecked), PlainFactorDoesNotSetAside) {
   for (const auto& [kindName, kind] : kBadBlocks) {
     SolverPtr solver = makeSolver(kCudaOps, 3);
     const CoalescedBlockMatrixSkel& skel = solver->skel();
@@ -188,7 +188,7 @@ TEST(CudaFactorChecked, PlainFactorDoesNotSetAside) {
 }
 
 // partial factorization: only what was factored is reported
-TEST(CudaFactorChecked, PartialFactor) {
+TEST(DEVICE_SUITE(FactorChecked), PartialFactor) {
   SolverPtr solver = makeSolver(kCudaOps, 3, {0, 60}, /* largeGrid = */ true);
   const CoalescedBlockMatrixSkel& skel = solver->skel();
   ASSERT_GT(skel.numLumps(), 65);
@@ -272,6 +272,6 @@ void testBatched() {
   }
 }
 
-TEST(CudaFactorChecked, Batched_double) { testBatched<double>(); }
+TEST(DEVICE_SUITE(FactorChecked), Batched_double) { testBatched<double>(); }
 
-TEST(CudaFactorChecked, Batched_float) { testBatched<float>(); }
+TEST(DEVICE_SUITE(FactorChecked), Batched_float) { testBatched<float>(); }

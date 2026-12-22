@@ -16,12 +16,12 @@
 #include <random>
 #include <sstream>
 #include "baspacho/baspacho/CoalescedBlockMatrix.h"
-#include "baspacho/baspacho/CudaDefs.h"
 #include "baspacho/baspacho/EliminationTree.h"
 #include "baspacho/baspacho/Solver.h"
 #include "baspacho/baspacho/SparseStructure.h"
 #include "baspacho/baspacho/Utils.h"
 #include "baspacho/testing/TestingUtils.h"
+#include "baspacho/tests/DeviceTestUtils.h"
 
 using namespace BaSpaCho;
 using namespace ::BaSpaCho::testing_utils;
@@ -75,9 +75,9 @@ void testCoalescedFactor(OpsPtr&& ops) {
               0, Epsilon<T>::value);
 }
 
-TEST(CudaFactor, CoalescedFactor_double) { testCoalescedFactor<double>(cudaOps()); }
+TEST(DEVICE_SUITE(Factor), CoalescedFactor_double) { testCoalescedFactor<double>(deviceOps()); }
 
-TEST(CudaFactor, CoalescedFactor_float) { testCoalescedFactor<float>(cudaOps()); }
+TEST(DEVICE_SUITE(Factor), CoalescedFactor_float) { testCoalescedFactor<float>(deviceOps()); }
 
 template <typename T>
 void testCoalescedFactor_Many(const std::function<OpsPtr()>& genOps) {
@@ -120,12 +120,12 @@ void testCoalescedFactor_Many(const std::function<OpsPtr()>& genOps) {
   }
 }
 
-TEST(CudaFactor, CoalescedFactor_Many_double) {
-  testCoalescedFactor_Many<double>([] { return cudaOps(); });
+TEST(DEVICE_SUITE(Factor), CoalescedFactor_Many_double) {
+  testCoalescedFactor_Many<double>([] { return deviceOps(); });
 }
 
-TEST(CudaFactor, CoalescedFactor_Many_float) {
-  testCoalescedFactor_Many<float>([] { return cudaOps(); });
+TEST(DEVICE_SUITE(Factor), CoalescedFactor_Many_float) {
+  testCoalescedFactor_Many<float>([] { return deviceOps(); });
 }
 
 template <typename T>
@@ -176,12 +176,12 @@ void testSparseElim_Many(const std::function<OpsPtr()>& genOps) {
   }
 }
 
-TEST(CudaFactor, SparseElim_Many_double) {
-  testSparseElim_Many<double>([] { return cudaOps(); });
+TEST(DEVICE_SUITE(Factor), SparseElim_Many_double) {
+  testSparseElim_Many<double>([] { return deviceOps(); });
 }
 
-TEST(CudaFactor, SparseElim_Many_float) {
-  testSparseElim_Many<float>([] { return cudaOps(); });
+TEST(DEVICE_SUITE(Factor), SparseElim_Many_float) {
+  testSparseElim_Many<float>([] { return deviceOps(); });
 }
 
 template <typename T>
@@ -227,12 +227,12 @@ void testSparseElimAndFactor_Many(const std::function<OpsPtr()>& genOps) {
   }
 }
 
-TEST(CudaFactor, SparseElimAndFactor_Many_double) {
-  testSparseElimAndFactor_Many<double>([] { return cudaOps(); });
+TEST(DEVICE_SUITE(Factor), SparseElimAndFactor_Many_double) {
+  testSparseElimAndFactor_Many<double>([] { return deviceOps(); });
 }
 
-TEST(CudaFactor, SparseElimAndFactor_Many_float) {
-  testSparseElimAndFactor_Many<float>([] { return cudaOps(); });
+TEST(DEVICE_SUITE(Factor), SparseElimAndFactor_Many_float) {
+  testSparseElimAndFactor_Many<float>([] { return deviceOps(); });
 }
 
 // Problem with (sparseElim) or without sparse elimination, and positive definite data. In
@@ -276,7 +276,7 @@ static bool allFinite(const vector<float>& v) {
 template <typename T>
 void testNotPositiveDefinite(bool sparseElim) {
   vector<T> pdData, npdData;
-  auto solver = makeNotPosDefProblem<T>(cudaOps(), sparseElim, pdData, npdData);
+  auto solver = makeNotPosDefProblem<T>(deviceOps(), sparseElim, pdData, npdData);
   for (vector<T>* d : {&pdData, &npdData}) {
     DevMirror<T> dataGpu(*d);
     solver->factor(dataGpu.ptr);
@@ -286,11 +286,11 @@ void testNotPositiveDefinite(bool sparseElim) {
   EXPECT_FALSE(allFinite(npdData));
 }
 
-TEST(CudaFactor, NotPositiveDefinite_double) {
+TEST(DEVICE_SUITE(Factor), NotPositiveDefinite_double) {
   testNotPositiveDefinite<double>(false);
   testNotPositiveDefinite<double>(true);
 }
-TEST(CudaFactor, NotPositiveDefinite_float) {
+TEST(DEVICE_SUITE(Factor), NotPositiveDefinite_float) {
   testNotPositiveDefinite<float>(false);
   testNotPositiveDefinite<float>(true);
 }
