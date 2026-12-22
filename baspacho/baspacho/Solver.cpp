@@ -1270,8 +1270,11 @@ const ComputationModel& defaultComputationModel(BackendType backend, int numThre
   if (backend == BackendMetal) {
     return ComputationModel::model_Metal_CI_paravirtual;
   }
-  if (backend == BackendCuda || backend == BackendRocm) {
+  if (backend == BackendCuda) {
     return ComputationModel::model_Cuda135_2080Ti;
+  }
+  if (backend == BackendRocm) {
+    return ComputationModel::model_Rocm102_Radeon8060S;
   }
   // the threads change the costs of the BLAS operations (small ones pay for the threading, large
   // ones are cheaper per flop), and a model fitted with one thread does not fit many (and

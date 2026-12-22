@@ -283,11 +283,12 @@ static const ComputationModel* namedModel(const string& name) {
   if (name == "cpu") return &ComputationModel::model_OpenBlas_Ryzen7_3700X;
   if (name == "cpu-mt") return &ComputationModel::model_OpenBlas_Ryzen7_3700X_16t;
   if (name == "cuda") return &ComputationModel::model_Cuda135_2080Ti;
+  if (name == "rocm") return &ComputationModel::model_Rocm102_Radeon8060S;
   if (name == "metal") return &ComputationModel::model_Metal_CI_paravirtual;
   if (name == "cpu-legacy") return &ComputationModel::model_OpenBlas_i7_1185g7;
   if (name == "cuda-legacy") return &ComputationModel::model_Cuda117_2080Ti;
   throw runtime_error("unknown model " + name +
-                      " (cpu, cpu-mt, cuda, metal, cpu-legacy, cuda-legacy, file:path)");
+                      " (cpu, cpu-mt, cuda, rocm, metal, cpu-legacy, cuda-legacy, file:path)");
 }
 
 // for each model: analysis (exact with that model, and fast) and estimated factor time
@@ -480,9 +481,8 @@ static void help() {
        << "  -gen spec     synthetic problem (eg. knn3d:20000:8:3, see GenProblem -h)\n"
        << "  -blk f        problem written by GenProblem\n"
        << "  -model list   only analysis, factor time estimated by the computation models in the\n"
-       << "                comma separated list (cpu, cpu-mt, cuda, metal, cpu-legacy, "
-          "cuda-legacy,\n"
-       << "                file:path), exact and fast\n"
+       << "                comma separated list (cpu, cpu-mt, cuda, rocm, metal, cpu-legacy,\n"
+       << "                cuda-legacy, file:path), exact and fast\n"
        << "  -cm name      computation model of the analysis in factor runs (and its estimate)\n"
        << "  -analysis a   fast, exact or relaxed (default auto)\n"
        << "  -modes list   analyses compared by -model (default exact,fast)\n"

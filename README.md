@@ -210,7 +210,8 @@ implementation in SuiteSparse instead of Eigen.
 ## Symbolic analysis and computation models
 The symbolic analysis (`createSolver`) groups the parameters into supernodes choosing the merges
 that minimize the factorization time estimated by a computation model of the dense operations.
-The default models were fitted on a desktop CPU (with one and with 16 threads) and on a CUDA GPU.
+The default models were fitted on a desktop CPU (with one and with 16 threads), on a CUDA GPU and
+on an integrated AMD GPU (ROCm).
 The trade-offs change with the architecture, the BLAS library and the number of threads, so
 for the best results a model should be fitted on the target machine. How the analyses work, how
 the model is used, and how to fit one (`InitBench -collect`, `FitModel`) is explained in

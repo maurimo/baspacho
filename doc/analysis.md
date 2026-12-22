@@ -69,6 +69,8 @@ section 3:
   flop, so the two models lead to different supernodes, and each is a bad choice in the regime
   of the other (section 5);
 * `model_Cuda135_2080Ti`, fitted on an RTX 2080 Ti in double precision;
+* `model_Rocm102_Radeon8060S`, fitted on the integrated GPU of a Ryzen AI Max+ ("Strix Halo")
+  with ROCm 10.2, in double precision (section 5);
 * `model_Metal_CI_paravirtual`, fitted by `MetalComputationModelTest` on the paravirtualized GPU
   of the GitHub macOS runners.
 
@@ -231,6 +233,39 @@ use the default model of the configuration.
   worth evaluating), which is why Auto keeps Exact there. Both are slower than before on
   trajectory-like problems (up to 1.21x), where Relaxed is faster (down to 0.68x): the
   model underestimates what merging saves in that regime.
+
+**ROCm, on an integrated GPU.** `model_Rocm102_Radeon8060S` was fitted on a Radeon 8060S (the
+GPU of a Ryzen AI Max+ "Strix Halo", ROCm 10.2, double precision) on the 39 synthetic problems of
+`GenProblem -suite 39`, in two rounds (13 million operations). Its estimate is 0.97x the measured
+factorization time (geometric mean), within [0.8, 1.25] of it on 36 problems of 39. With Exact
+(what Auto selects) it gives the same factorization times as the CUDA model, which was the
+default before it was fitted (1.005x, range [0.94, 1.04]); with Fast 0.97x (no problem slower),
+with an analysis 1.37x slower.
+
+On that machine the GPU does not beat the CPU in double precision: over the suite, the
+factorization takes 2.8x the time of `BackendFast` with 16 threads (geometric mean, range
+[0.93, 11]; the high end are trajectory-like problems, with many small operations), the solve
+2.1x [0.26, 4.8]. The times of the dense operations, in ms (CPU: OpenBLAS with 16 threads, GPU:
+rocSOLVER/rocBLAS, synchronized; trsm with n right-hand sides, gemm n x n x n):
+
+| n | potrf CPU | potrf GPU | trsm CPU | trsm GPU | gemm CPU | gemm GPU |
+|---|---|---|---|---|---|---|
+| 64 | 0.024 | 0.122 | 0.009 | 0.208 | 0.016 | 0.025 |
+| 128 | 0.085 | 0.264 | 0.032 | 0.200 | 0.029 | 0.047 |
+| 256 | 0.225 | 0.771 | 0.156 | 0.179 | 0.109 | 0.118 |
+| 512 | 0.416 | 2.889 | 0.501 | 0.640 | 0.448 | 0.823 |
+| 1024 | 1.94 | 8.13 | 2.58 | 3.22 | 3.02 | 5.86 |
+| 2048 | 8.55 | 29.3 | 16.2 | 26.9 | 26.3 | 44.4 |
+| 4096 | 47.8 | 119 | 117 | 193 | 204 | 351 |
+
+* every GPU operation has a fixed cost of 14-35 us (the constant terms of the model), where the
+  CPU takes microseconds for a small block;
+* large products run at 350-390 GFlop/s on the GPU against 600-670 on the 16 cores: the limit
+  is the double precision rate of the GPU, and it holds at any size. In single precision the GPU
+  gemm reaches 2300 GFlop/s, and is 1.3-2.7x faster than the CPU from n = 256 to 4096;
+* `potrf` (rocSOLVER) is 2.5-7x slower than the CPU from n = 128 to 4096, and far from the rate of
+  gemm on the same GPU (7 GFlop/s at n = 256, 193 at n = 4096). It takes 56% of the factorization
+  time of the suite, 88% of which on blocks of 128 to 511.
 
 **The model must match the threads.** Factorization time of Fast relative to the previous
 default, with the two CPU models (72 problems):

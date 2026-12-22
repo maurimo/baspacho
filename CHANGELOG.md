@@ -10,6 +10,9 @@ Unreleased (maurimo/baspacho, November 2026)
 - The tests and benchmarks of the CUDA backend run on the device backend of the build (suites `Cuda*` or
   `Rocm*`, `bench` solvers `3_BaSpaCho_ROCm`..., `InitBench -rocm`); new `CudaSolver`/`RocmSolver` tests of
   the backend through `createSolver`
+- Default computation model `model_Rocm102_Radeon8060S`, fitted on a Radeon 8060S (Strix Halo) in double
+  precision; measurements against the CPU in [doc/analysis.md](doc/analysis.md) (on that chip the CPU with 16
+  threads is faster in double precision)
 - CI workflow `rocm.yml`: builds with ROCm 6.4, 7.2 and 10.2 for several GPU architectures
 
 ### Metal backend (Apple Silicon GPUs, float)

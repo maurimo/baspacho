@@ -129,6 +129,7 @@ struct ComputationModel {
   static const ComputationModel model_OpenBlas_Ryzen7_3700X;
   static const ComputationModel model_OpenBlas_Ryzen7_3700X_16t;
   static const ComputationModel model_Cuda135_2080Ti;
+  static const ComputationModel model_Rocm102_Radeon8060S;
   static const ComputationModel model_Metal_CI_paravirtual;
   // the defaults of the previous versions (unconstrained fits, with negative coefficients: not
   // usable by AnalysisFast), to reproduce their analysis with AnalysisExact

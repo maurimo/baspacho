@@ -71,6 +71,19 @@ const ComputationModel ComputationModel::model_Cuda135_2080Ti{
     {2.1976113267303551e-05, 0, 1.4158201243639544e-08, 0},
     1.7431282974279957e-10};
 
+// Radeon 8060S (integrated GPU of a Ryzen AI Max+ "Strix Halo"), ROCm 10.2 (rocSOLVER/rocBLAS
+// through hipSOLVER/hipBLAS, double precision), times with the stream synchronized after each
+// operation. Fitted on the 39 synthetic problems of `GenProblem -suite 39`, with the partitions
+// of the Exact, Fast and Relaxed analyses (1.7 to 4.8 million operations per type, two rounds).
+// Every operation has a fixed cost of 14-35us, and potrf is far from the flop rate of gemm
+const ComputationModel ComputationModel::model_Rocm102_Radeon8060S{
+    {1.368592228076981e-05, 2.1227658739851739e-06, 6.2172930841049853e-09, 5.1673539361595135e-13},
+    {3.4819556191426147e-05, 7.7641977020435032e-07, 0, 4.9125598362989607e-08, 0,
+     2.9209917437206327e-12},
+    {2.6448014744925016e-05, 0, 0, 9.4960509360413119e-08, 0, 5.5136166868746577e-12},
+    {3.546020732236166e-05, 3.9651879660163636e-08, 2.0455637934688336e-07, 0},
+    4.2821474147924997e-10};
+
 // fitted by MetalComputationModelTest (non-negative least squares) on a GitHub macos-15 runner
 // (paravirtualized Apple GPU), without the fixed cost of a command buffer (~0.5ms there, shared by
 // all the ops normally). Median relative errors 0.11-0.38, operations sampled up to syrk/gemm
