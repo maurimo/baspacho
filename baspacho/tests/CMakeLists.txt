@@ -21,6 +21,9 @@ add_baspacho_test(ThreadIndependenceTest ThreadIndependenceTest.cpp)
 add_baspacho_test(PartialSolveManyTest PartialSolveManyTest.cpp)
 add_baspacho_test(SelectedInverseTest SelectedInverseTest.cpp)
 
+# The tests of the CUDA backend, and of the ROCm backend (built from the same sources): the test
+# suites are named after the backend of the build (CudaFactor.* or RocmFactor.*, ...), see
+# testing/TestingDevice.h
 if(BASPACHO_USE_CUBLAS OR BASPACHO_USE_ROCM)
 add_baspacho_test(CudaFactorTest CudaFactorTest.cpp)
 add_baspacho_test(CudaSolveTest CudaSolveTest.cpp)
@@ -28,6 +31,7 @@ add_baspacho_test(BatchedCudaFactorTest BatchedCudaFactorTest.cpp)
 add_baspacho_test(BatchedCudaSolveTest BatchedCudaSolveTest.cpp)
 add_baspacho_test(CudaPartialTest CudaPartialTest.cpp)
 add_baspacho_test(CudaFactorCheckedTest CudaFactorCheckedTest.cpp)
+add_baspacho_test(CudaSolverTest CudaSolverTest.cpp)
 endif()
 
 if(BASPACHO_USE_METAL)

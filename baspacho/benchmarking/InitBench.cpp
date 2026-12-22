@@ -36,9 +36,7 @@
 #include "baspacho/baspacho/SparseStructure.h"
 #include "baspacho/baspacho/Utils.h"
 #include "baspacho/benchmarking/ProblemGen.h"
-#ifdef BASPACHO_USE_CUBLAS
-#include "baspacho/baspacho/CudaDefs.h"
-#endif
+#include "baspacho/testing/TestingDevice.h"
 #ifdef BASPACHO_HAVE_CHOLMOD
 #include "BenchCholmod.h"
 #endif
@@ -228,7 +226,8 @@ static void spmv(const Problem& p, const Acc& acc, const vector<double>& data,
 struct Opts {
   int reps = 3;
   int numThreads = 16;
-  bool fast = true, cuda = false, cholmod = false, givenElim = true, autoElim = true;
+  bool fast = true, cuda = false, rocm = false, cholmod = false, givenElim = true;
+  bool autoElim = true;
   bool verbose = false;
   bool createOnly = false;
   vector<string> models;  // -model: estimate the factor time with computation models
@@ -405,8 +404,8 @@ static bool runBackend(const Problem& p, const Opts& o, BackendType backend, con
     vector<double> work = data;
     x = b;
     double tf, ts;
-    if (backend == BackendCuda) {
-#ifdef BASPACHO_USE_CUBLAS
+    if (backend == BackendCuda || backend == BackendRocm) {
+#ifdef BASPACHO_TESTING_DEVICE
       DevMirror<double> dWork(work), dX(x);
       cuCHECK(cudaDeviceSynchronize());
       auto t0 = hrc::now();
@@ -471,6 +470,7 @@ static void help() {
        << "  -reps n       repetitions (default 3)\n"
        << "  -t n          num threads for BackendFast (default 16)\n"
        << "  -cuda         also run BackendCuda\n"
+       << "  -rocm         also run BackendRocm\n"
        << "  -createOnly   only benchmark solver creation\n"
        << "  -nofast       skip BackendFast\n"
        << "  -cholmod      also run CHOLMOD (analysis+factor)\n"
@@ -530,6 +530,8 @@ static int run(int argc, char* argv[]) {
     else if (a == "-reps") o.reps = stoi(next());
     else if (a == "-t") o.numThreads = stoi(next());
     else if (a == "-cuda") o.cuda = true;
+    else if (a == "-rocm")
+      o.rocm = true;
     else if (a == "-createOnly") o.createOnly = true;
     else if (a == "-nofast") o.fast = false;
     else if (a == "-cholmod") o.cholmod = true;
@@ -575,14 +577,15 @@ static int run(int argc, char* argv[]) {
     return 0;
   }
   if (o.fast) ok &= runBackend(p, o, BackendFast, "fast" + to_string(o.numThreads));
-#ifdef BASPACHO_USE_CUBLAS
-  if (o.cuda) {
-    {  // init cuda context outside of timings
+#ifdef BASPACHO_TESTING_DEVICE
+  // the device backend of the build (CUDA or ROCm), if asked for
+  if (testing_utils::kDeviceBackend == BackendCuda ? o.cuda : o.rocm) {
+    {  // init the device context outside of timings
       Settings s;
-      s.backend = BackendCuda;
+      s.backend = testing_utils::kDeviceBackend;
       auto warm = createSolver(s, {1}, SparseStructure({0, 1}, {0}));
     }
-    ok &= runBackend(p, o, BackendCuda, "cuda");
+    ok &= runBackend(p, o, testing_utils::kDeviceBackend, testing_utils::kDeviceLabel);
   }
 #endif
 #ifdef BASPACHO_HAVE_CHOLMOD

@@ -168,7 +168,7 @@ TEST(CreateSolver, testCreateSolver_ElimLast_double) { testCreateSolver_Many<dou
 TEST(CreateSolver, testCreateSolver_ElimLast_float) { testCreateSolver_Many<float>(true, true); }
 
 // BackendAuto picks a backend which is compiled in and has a device available at runtime (eg.
-// a CUDA build on a machine without GPU falls back to the CPU)
+// a CUDA or ROCm build on a machine without GPU falls back to the CPU)
 TEST(CreateSolver, DetectBestBackend) {
   BackendType backend = detectBestBackend();
   EXPECT_NE(backend, BackendAuto);
@@ -176,6 +176,11 @@ TEST(CreateSolver, DetectBestBackend) {
 #ifdef BASPACHO_USE_CUBLAS
   if (backend != BackendCuda) {
     EXPECT_FALSE(cudaDeviceAvailable());
+  }
+#endif
+#ifdef BASPACHO_USE_ROCM
+  if (backend != BackendRocm) {
+    EXPECT_FALSE(rocmDeviceAvailable());
   }
 #endif
   Settings settings;

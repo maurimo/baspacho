@@ -13,11 +13,8 @@
 #include "baspacho/baspacho/SparseStructure.h"
 #include "baspacho/baspacho/Utils.h"
 #include "baspacho/benchmarking/BaAtLarge.h"
+#include "baspacho/testing/TestingDevice.h"
 #include "baspacho/testing/TestingUtils.h"
-
-#ifdef BASPACHO_USE_CUBLAS
-#include "baspacho/baspacho/CudaDefs.h"
-#endif
 
 #ifdef BASPACHO_HAVE_CHOLMOD
 #include "BenchCholmod.h"
@@ -128,24 +125,24 @@ void testSolvers(Data& data, int nPointParams, int nCameraParams) {
     cout << "Cam-Cam Factor Time..: " << secondsToString(factorTime - elimTime) << endl << endl;
   }
 
-#if defined(BASPACHO_USE_CUBLAS) || defined(BASPACHO_HAVE_CHOLMOD)
+#if defined(BASPACHO_TESTING_DEVICE) || defined(BASPACHO_HAVE_CHOLMOD)
   // create cam-cam system
   vector<int64_t> camSz(numCams, nCameraParams);
   SparseStructure elimPtSs = origSs.addIndependentEliminationFill(0, numPts);
   SparseStructure camCamSs = elimPtSs.extractRightBottom(numPts);
-#endif  // defined(BASPACHO_USE_CUBLAS) || defined(BASPACHO_HAVE_CHOLMOD)
+#endif  // defined(BASPACHO_TESTING_DEVICE) || defined(BASPACHO_HAVE_CHOLMOD)
 
-  // test Cuda
-#ifdef BASPACHO_USE_CUBLAS
+  // test the device backend (Cuda or ROCm)
+#ifdef BASPACHO_TESTING_DEVICE
   {
     cout << "===========================================" << endl;
-    cout << "Testing CUDA (on full Points+Cameras system)" << endl;
+    cout << "Testing " << kDeviceName << " (on full Points+Cameras system)" << endl;
     {
-      cout << "heating up cuda..." << endl;
-      auto solver = createSolver({.backend = BackendCuda}, paramSize, origSs, {0, numPts});
+      cout << "heating up " << kDeviceLabel << "..." << endl;
+      auto solver = createSolver({.backend = kDeviceBackend}, paramSize, origSs, {0, numPts});
     }
     auto startAnalysis = hrc::now();
-    auto solver = createSolver({.backend = BackendCuda}, paramSize, origSs, {0, numPts});
+    auto solver = createSolver({.backend = kDeviceBackend}, paramSize, origSs, {0, numPts});
     double analysisTime = tdelta(hrc::now() - startAnalysis).count();
 
     // generate mock data, make positive def
@@ -177,15 +174,15 @@ void testSolvers(Data& data, int nPointParams, int nCameraParams) {
     cout << "Point Schur-Elim Time: " << secondsToString(elimTime) << endl;
     cout << "Cam-Cam Factor Time..: " << secondsToString(factorTime - elimTime) << endl << endl;
   }
-#endif  // BASPACHO_USE_CUBLAS
+#endif  // BASPACHO_TESTING_DEVICE
 
-  // test Cuda
-#ifdef BASPACHO_USE_CUBLAS
+  // test the device backend (Cuda or ROCm)
+#ifdef BASPACHO_TESTING_DEVICE
   {
     cout << "===========================================" << endl;
-    cout << "Testing CUDA (on reduced Camera-Camera matrix)" << endl;
+    cout << "Testing " << kDeviceName << " (on reduced Camera-Camera matrix)" << endl;
     auto startAnalysis = hrc::now();
-    auto solver = createSolver({.findSparseEliminationRanges = false, .backend = BackendCuda},
+    auto solver = createSolver({.findSparseEliminationRanges = false, .backend = kDeviceBackend},
                                camSz, camCamSs);
     double analysisTime = tdelta(hrc::now() - startAnalysis).count();
 
@@ -215,7 +212,7 @@ void testSolvers(Data& data, int nPointParams, int nCameraParams) {
     cout << "Cam-Cam Analysis Time: " << secondsToString(analysisTime) << endl;
     cout << "Cam-Cam Factor Time..: " << secondsToString(factorTime) << endl << endl;
   }
-#endif  // BASPACHO_USE_CUBLAS
+#endif  // BASPACHO_TESTING_DEVICE
 
   // test Cholmod
 #ifdef BASPACHO_HAVE_CHOLMOD

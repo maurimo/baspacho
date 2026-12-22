@@ -110,7 +110,7 @@ TEST(MergeOptimizer, NegativeModels) {
   for (const ComputationModel* model : models) {
     EXPECT_TRUE(model->isNonNegative());
   }
-  for (BackendType backend : {BackendRef, BackendFast, BackendCuda, BackendMetal}) {
+  for (BackendType backend : {BackendRef, BackendFast, BackendCuda, BackendRocm, BackendMetal}) {
     for (int numThreads : {1, 2, 4, 16, 64}) {
       EXPECT_TRUE(defaultComputationModel(backend, numThreads).isNonNegative());
     }

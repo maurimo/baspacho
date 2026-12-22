@@ -17,8 +17,8 @@
 #include "baspacho/baspacho/Solver.h"
 #include "baspacho/baspacho/SparseStructure.h"
 #include "baspacho/baspacho/Utils.h"
+#include "baspacho/testing/TestingDevice.h"
 #include "baspacho/testing/TestingUtils.h"
-#include "baspacho/tests/DeviceTestUtils.h"
 
 using namespace BaSpaCho;
 using namespace ::BaSpaCho::testing_utils;

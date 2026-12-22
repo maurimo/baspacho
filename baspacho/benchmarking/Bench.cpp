@@ -15,12 +15,9 @@
 #include "baspacho/baspacho/ComputationModelFit.h"
 #include "baspacho/baspacho/DebugMacros.h"
 #include "baspacho/baspacho/Solver.h"
+#include "baspacho/testing/TestingDevice.h"
 #include "baspacho/testing/TestingMatGen.h"
 #include "baspacho/testing/TestingUtils.h"
-
-#ifdef BASPACHO_USE_CUBLAS
-#include "baspacho/baspacho/CudaDefs.h"
-#endif
 
 #ifdef BASPACHO_HAVE_CHOLMOD
 #include "BenchCholmod.h"
@@ -43,8 +40,13 @@ struct BenchResults {
   map<int64_t, double> solveTimes;
 };
 
-// first access to Cuda/Cublas takes a long time
-#ifdef BASPACHO_USE_CUBLAS
+// label of a backend in the configurations of the collected stats (-Z)
+static string backendLabel(BackendType backend) {
+  return backend == BackendCuda ? "cuda" : backend == BackendRocm ? "rocm" : "cpu";
+}
+
+// first access to the device (Cuda/Cublas, or their ROCm equivalents) takes a long time
+#ifdef BASPACHO_TESTING_DEVICE
 void bangGpu() {
   static bool doneBang = false;
   if (!doneBang) {
@@ -81,8 +83,8 @@ void saveAllStats() {
 BenchResults benchmarkSolver(const SparseProblem& prob, const Settings& settings,
                              const vector<int64_t> nRHSs = {}, bool verbose = true,
                              bool collectStats = false) {
-#ifdef BASPACHO_USE_CUBLAS
-  if (settings.backend == BackendCuda) {
+#ifdef BASPACHO_TESTING_DEVICE
+  if (settings.backend == kDeviceBackend) {
     bangGpu();
   }
 #endif
@@ -92,8 +94,8 @@ BenchResults benchmarkSolver(const SparseProblem& prob, const Settings& settings
 
   // collect stats
   if (collectStats) {
-    registerCallbacks(*solver, string(settings.backend == BackendCuda ? "cuda" : "cpu") + "_f" +
-                                   to_string(8 * sizeof(double)));
+    registerCallbacks(*solver,
+                      backendLabel(settings.backend) + "_f" + to_string(8 * sizeof(double)));
   }
   if (verbose || collectStats) {
     solver->enableStats();
@@ -107,8 +109,8 @@ BenchResults benchmarkSolver(const SparseProblem& prob, const Settings& settings
 
   double factorTime;
   map<int64_t, double> solveTimes;
-#ifdef BASPACHO_USE_CUBLAS
-  if (settings.backend == BackendCuda) {
+#ifdef BASPACHO_TESTING_DEVICE
+  if (settings.backend == kDeviceBackend) {
     DevMirror dataGpu(data);
     auto startFactor = hrc::now();
     solver->factor(dataGpu.ptr);
@@ -127,7 +129,7 @@ BenchResults benchmarkSolver(const SparseProblem& prob, const Settings& settings
       solveTimes[nRHS] = tdelta(hrc::now() - startSolve).count();
     }
   } else
-#endif  // BASPACHO_USE_CUBLAS
+#endif  // BASPACHO_TESTING_DEVICE
   {
     auto startFactor = hrc::now();
     solver->factor(data.data(), verbose);
@@ -158,7 +160,7 @@ BenchResults benchmarkSolver(const SparseProblem& prob, const Settings& settings
   return retv;
 }
 
-#ifdef BASPACHO_USE_CUBLAS
+#ifdef BASPACHO_TESTING_DEVICE
 BenchResults benchmarkSolverBatched(const SparseProblem& prob, const Settings& settings,
                                     int batchSize, const vector<int64_t> nRHSs = {},
                                     bool verbose = true, bool collectStats = false) {
@@ -170,8 +172,8 @@ BenchResults benchmarkSolverBatched(const SparseProblem& prob, const Settings& s
 
   // collect stats
   if (collectStats) {
-    registerCallbacks(*solver, string(settings.backend == BackendCuda ? "cuda" : "cpu") + "_batch" +
-                                   to_string(batchSize) + "_f" + to_string(8 * sizeof(double)));
+    registerCallbacks(*solver, backendLabel(settings.backend) + "_batch" + to_string(batchSize) +
+                                   "_f" + to_string(8 * sizeof(double)));
   }
   if (verbose || collectStats) {
     solver->enableStats();
@@ -229,7 +231,7 @@ BenchResults benchmarkSolverBatched(const SparseProblem& prob, const Settings& s
   retv.solveTimes = solveTimes;
   return retv;
 }
-#endif  // BASPACHO_USE_CUBLAS
+#endif  // BASPACHO_TESTING_DEVICE
 
 SparseProblem matGenToSparseProblem(SparseMatGenerator& gen, int64_t pSizeMin, int64_t pSizeMax) {
   SparseProblem retv;
@@ -331,36 +333,36 @@ map<string, function<BenchResults(const SparseProblem&, const vector<int64_t>& n
             bool collectStats) -> BenchResults {
            return benchmarkSolver(prob, {.numThreads = 16}, nRHSs, verbose, collectStats);
          }},  //
-#ifdef BASPACHO_USE_CUBLAS
-        {"3_BaSpaCho_CUDA",
+#ifdef BASPACHO_TESTING_DEVICE
+        {string("3_BaSpaCho_") + kDeviceName,
          [](const SparseProblem& prob, const vector<int64_t>& nRHSs, bool verbose,
             bool collectStats) -> BenchResults {
            return benchmarkSolver(prob,
-                                  {.findSparseEliminationRanges = true, .backend = BackendCuda},
+                                  {.findSparseEliminationRanges = true, .backend = kDeviceBackend},
                                   nRHSs, verbose, collectStats);
          }},
-        {"4_BaSpaCho_CUDA_batchsize=4",
+        {string("4_BaSpaCho_") + kDeviceName + "_batchsize=4",
          [](const SparseProblem& prob, const vector<int64_t>& nRHSs, bool verbose,
             bool collectStats) -> BenchResults {
            return benchmarkSolverBatched(
-               prob, {.findSparseEliminationRanges = true, .backend = BackendCuda},
+               prob, {.findSparseEliminationRanges = true, .backend = kDeviceBackend},
                /* batchsize = */ 4, nRHSs, verbose, collectStats);
          }},
-        {"5_BaSpaCho_CUDA_batchsize=8",
+        {string("5_BaSpaCho_") + kDeviceName + "_batchsize=8",
          [](const SparseProblem& prob, const vector<int64_t>& nRHSs, bool verbose,
             bool collectStats) -> BenchResults {
            return benchmarkSolverBatched(
-               prob, {.findSparseEliminationRanges = true, .backend = BackendCuda},
+               prob, {.findSparseEliminationRanges = true, .backend = kDeviceBackend},
                /* batchsize = */ 8, nRHSs, verbose, collectStats);
          }},
-        {"6_BaSpaCho_CUDA_batchsize=16",
+        {string("6_BaSpaCho_") + kDeviceName + "_batchsize=16",
          [](const SparseProblem& prob, const vector<int64_t>& nRHSs, bool verbose,
             bool collectStats) -> BenchResults {
            return benchmarkSolverBatched(
-               prob, {.findSparseEliminationRanges = true, .backend = BackendCuda},
+               prob, {.findSparseEliminationRanges = true, .backend = kDeviceBackend},
                /* batchsize = */ 16, nRHSs, verbose, collectStats);
          }},
-#endif  // BASPACHO_USE_CUBLAS
+#endif  // BASPACHO_TESTING_DEVICE
 };
 
 struct BenchmarkSettings {

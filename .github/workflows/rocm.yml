@@ -1,0 +1,70 @@
+name: ROCm
+
+on:
+  push:
+    branches: [main, "mau/**"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CMAKE_GENERATOR: Ninja
+
+jobs:
+  # ROCm backend (AMD GPUs): GitHub-hosted runners have no AMD GPU, so this
+  # checks that the ROCm build (library, tests, benchmarks) compiles with the
+  # ROCm toolchain for several GPU architectures, that its device tests are
+  # registered, and runs the CPU tests of that build. Running the device tests
+  # (ctest -R Rocm) requires a self-hosted runner with an AMD GPU.
+  rocm-build:
+    name: ROCm ${{ matrix.rocm }} build (archs ${{ matrix.archs }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    container: rocm/dev-ubuntu-24.04:${{ matrix.rocm }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - rocm: "6.4.4"
+            archs: "gfx90a;gfx942;gfx1100;gfx1201"
+          - rocm: "7.2.4"
+            archs: "gfx90a;gfx942;gfx1100;gfx1151;gfx1201"
+          - rocm: "10.2.0-full"
+            archs: "gfx942;gfx1100;gfx1151;gfx1201"
+    steps:
+      - name: Install dependencies
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            git ca-certificates cmake ninja-build g++ libopenblas-dev
+          # the math libraries of ROCm, where the image does not have them already
+          if [ ! -e /opt/rocm/lib/cmake/hipsolver ]; then
+            DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+              hipblas-dev hipsolver-dev rocblas-dev rocsolver-dev
+          fi
+      - uses: actions/checkout@v5
+      - name: Configure
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBASPACHO_USE_CUBLAS=OFF \
+            -DBASPACHO_USE_ROCM=ON "-DBASPACHO_ROCM_ARCHS=${{ matrix.archs }}"
+      - name: Build
+        run: cmake --build build -j"$(nproc)"
+      - name: Check that the ROCm device tests are registered
+        run: |
+          n=$(ctest --test-dir build -N -R '^RocmSolver\.FactorSolve_double$' | sed -n 's/^Total Tests: //p')
+          if [ "$n" != "1" ]; then
+            echo "::error title=ROCm tests ${{ matrix.rocm }}::RocmSolver.FactorSolve_double is not registered"
+            exit 1
+          fi
+      - name: Run CPU-only tests
+        uses: ./.github/actions/ctest
+        with:
+          label: ctest ROCm ${{ matrix.rocm }} build (CPU tests only)
+          args: -E "Rocm" -j"$(nproc)"

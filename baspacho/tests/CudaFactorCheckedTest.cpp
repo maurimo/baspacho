@@ -8,7 +8,7 @@
 #include <gtest/gtest.h>
 #include <numeric>
 #include "baspacho/baspacho/Solver.h"
-#include "baspacho/tests/DeviceTestUtils.h"
+#include "baspacho/testing/TestingDevice.h"
 #include "baspacho/tests/FactorCheckedTestUtils.h"
 
 using namespace BaSpaCho;
