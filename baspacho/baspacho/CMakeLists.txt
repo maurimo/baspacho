@@ -91,6 +91,15 @@ if(BASPACHO_USE_ROCM)
                           roc::hipblas
                           roc::hipsolver)
     target_compile_options(${BASPACHO_LIBRARY} PRIVATE $<$<COMPILE_LANGUAGE:HIP>:${BASPACHO_HIP_FLAGS}>)
+    if(UNIX)
+        # The ROCm compiler has the directory of the ROCm libraries among its own link
+        # directories, and cmake gives no rpath to such "system" directories: what links to
+        # BaSpaCho would only run where the ROCm libraries are in the path of the loader.
+        foreach(BASPACHO_ROCM_LIB hip::amdhip64 roc::hipblas roc::hipsolver)
+            target_link_options(${BASPACHO_LIBRARY} INTERFACE
+                                "-Wl,-rpath,$<TARGET_FILE_DIR:${BASPACHO_ROCM_LIB}>")
+        endforeach()
+    endif()
 endif()
 
 if(BASPACHO_USE_METAL)
