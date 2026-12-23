@@ -477,15 +477,16 @@ struct ComputationModel;
 
 // symbolic analysis, see Settings::analysis
 enum AnalysisMode {
-  AnalysisAuto,     // Fast on the CPU backends, Exact on the GPU backends
+  AnalysisAuto,     // Fast on the CPU backends (and ROCm on integrated GPUs), Exact on GPUs
   AnalysisFast,     // column counts, small supernodes, merges optimized with the computation model
   AnalysisExact,    // (previous analysis) full structure of the factor, greedy merges
   AnalysisRelaxed,  // column counts and relaxed amalgamation only (no computation model)
 };
 
 // the computation model used when Settings::computationModel is not set: the one fitted on the
-// backend, and for BackendFast with one thread (numThreads <= 4) or 16 threads (see
-// ComputationModel.cpp, doc/analysis.md)
+// backend, and for BackendFast with one thread (numThreads <= 4) or 16 threads; for BackendRocm
+// the one with the small operations computed by the host where they are (integrated GPUs, see
+// RocmOptions.h), or the one of the device alone (see ComputationModel.cpp, doc/analysis.md)
 const ComputationModel& defaultComputationModel(BackendType backend, int numThreads);
 
 /**
@@ -509,9 +510,10 @@ struct Settings {
   // * Exact: the previous analysis, which computes the structure of the factor and merges
   //   greedily on an estimate of the merge's effect on the two nodes.
   // * Relaxed: as Fast without the model, merging by the fraction of explicit zeros only.
-  // * Auto: Fast on the CPU backends; Exact on the GPU backends (on CUDA Fast gives the same
-  //   factorization times with a slower analysis, on Metal it is not validated on hardware) and
-  //   when `computationModel` has negative coefficients (as the defaults of previous versions).
+  // * Auto: Fast on the CPU backends, and on ROCm where the host computes the small operations
+  //   (integrated GPUs); Exact on the GPU backends (on CUDA Fast gives the same factorization
+  //   times with a slower analysis, on Metal it is not validated on hardware) and when
+  //   `computationModel` has negative coefficients (as the defaults of previous versions).
   // Measured on a Ryzen 7 3700X (72 problems, geometric means relative to Exact with the default
   // model of the previous versions), the factorization takes 0.90x the time with one thread and
   // 0.83x with 16 (Fast), 0.93x and 0.92x (Exact), 0.92x and 1.00x (Relaxed); the analysis 0.98x

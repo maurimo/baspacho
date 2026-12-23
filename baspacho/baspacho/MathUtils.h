@@ -80,6 +80,39 @@ __BASPACHO_HOST_DEVICE__ inline static int factoredDiagStatus(const T* A, int64_
   return 0;
 }
 
+// The `assemble` of the factorization, on the host: subtracts from the factor the blocks of the
+// product left by `saveSyrkGemm` at `matRectPtr` (row-major, of width srcRectWidth), for the
+// block rows [rBegin, rEnd) and the first numBlockCols block columns, lower triangle of blocks.
+// See NumericCtx::assemble for the other arguments.
+template <typename T>
+inline void assembleBlockRows(int64_t rBegin, int64_t rEnd, int64_t numBlockCols,
+                              int64_t rectRowBegin, int64_t srcRectWidth, int64_t dstStride,
+                              const int64_t* chainRowsTillEnd, const int64_t* pToSpan,
+                              const int64_t* pSpanToChainOffset, const int64_t* pSpanOffsetInLump,
+                              const T* matRectPtr, T* data) {
+  for (int64_t r = rBegin; r < rEnd; r++) {
+    int64_t rowBegin = chainRowsTillEnd[r - 1] - rectRowBegin;
+    int64_t rSize = chainRowsTillEnd[r] - rowBegin - rectRowBegin;
+    int64_t rOffset = pSpanToChainOffset[pToSpan[r]];
+    const T* matRowPtr = matRectPtr + rowBegin * srcRectWidth;
+
+    int64_t cEnd = numBlockCols < r + 1 ? numBlockCols : r + 1;
+    for (int64_t c = 0; c < cEnd; c++) {
+      int64_t cStart = chainRowsTillEnd[c - 1] - rectRowBegin;
+      int64_t cSize = chainRowsTillEnd[c] - cStart - rectRowBegin;
+      T* dst = data + rOffset + pSpanOffsetInLump[pToSpan[c]];
+      const T* src = matRowPtr + cStart;
+      for (int64_t j = 0; j < rSize; j++) {
+        for (int64_t i = 0; i < cSize; i++) {
+          dst[i] -= src[i];
+        }
+        dst += dstStride;
+        src += srcRectWidth;
+      }
+    }
+  }
+}
+
 // in-place solver for A.T (A build upper-diagonal col-major)
 template <typename T>
 __BASPACHO_HOST_DEVICE__ inline static void solveUpperT(const T* A, int lda, int n, T* v) {

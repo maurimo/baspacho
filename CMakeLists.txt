@@ -41,6 +41,8 @@ set(BASPACHO_USE_ROCM OFF CACHE BOOL "If on, ROCm (AMD GPU) support is enabled")
 set(BASPACHO_ROCM_ARCHS "detect" CACHE STRING
   "List of AMD GPU architectures (eg 'gfx1151;gfx1100;gfx90a'), or 'detect' (the installed GPU)")
 
+set(BASPACHO_USE_HIPBLASLT ON CACHE BOOL
+  "If on, the ROCm backend uses hipBLASLt where it is found (and faster than hipBLAS)")
 if(BASPACHO_USE_ROCM AND BASPACHO_USE_CUBLAS)
   message(FATAL_ERROR
     "BASPACHO_USE_ROCM and BASPACHO_USE_CUBLAS (on by default) cannot be both enabled: the ROCm "
@@ -86,6 +88,17 @@ if(BASPACHO_USE_ROCM)
   find_package(hipsolver REQUIRED)
   message("* HIP compiler: ${CMAKE_HIP_COMPILER} (${CMAKE_HIP_COMPILER_VERSION})")
   message("* hip ${hip_VERSION}, hipBLAS ${hipblas_VERSION}, hipSOLVER ${hipsolver_VERSION}")
+  # hipBLASLt (optional): the matrix products of the factorization, where it is faster than
+  # hipBLAS (see RocmOptions.h)
+  if(BASPACHO_USE_HIPBLASLT)
+    find_package(hipblaslt QUIET)
+    if(hipblaslt_FOUND)
+      message("* hipBLASLt ${hipblaslt_VERSION}")
+      add_compile_definitions(BASPACHO_HAVE_HIPBLASLT)
+    else()
+      message("* hipBLASLt not found: products with hipBLAS only")
+    endif()
+  endif()
   # (-Wno-unused-parameter: for the device code of Eigen, when compiled with HIP)
   set(BASPACHO_HIP_FLAGS -Wall -Wextra -Werror -Wno-unknown-pragmas -Wno-unused-parameter)
   add_compile_definitions(BASPACHO_USE_ROCM)

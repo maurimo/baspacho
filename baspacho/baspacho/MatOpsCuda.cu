@@ -21,6 +21,9 @@
 #include "baspacho/baspacho/MatOps.h"
 #include "baspacho/baspacho/MathUtils.h"
 #include "baspacho/baspacho/Utils.h"
+#ifdef BASPACHO_USE_ROCM
+#include "baspacho/baspacho/RocmDense.h"
+#endif
 
 namespace BaSpaCho {
 
@@ -144,6 +147,10 @@ struct CudaSymbolicCtx : SymbolicCtx {
 
   CublasHandleOwner cublasH;
   CusolverDnHandleOwner cusolverDnH;
+#ifdef BASPACHO_USE_ROCM
+  // the dense operations of the factorization, by size (see RocmDense.h)
+  mutable RocmDense rocmDense{cublasH, cusolverDnH};
+#endif
 
   DevMirror<int64_t> devLumpToSpan;
   DevMirror<int64_t> devChainRowsTillEnd;
@@ -512,6 +519,13 @@ struct CudaNumericCtx : NumericCtx<T> {
   CudaNumericCtx(const CudaSymbolicCtx& sym, int64_t bufSize, int64_t numSpans) : sym(sym) {
     devTempBuffer.resizeToAtLeast(bufSize);
     devSpanToChainOffset.resizeToAtLeast(numSpans);
+#ifdef BASPACHO_USE_ROCM
+    const RocmDenseConfig& config = sym.rocmDense.config<T>();
+    if (config.hostMemory && config.tuning.hostAssembleMaxSize > 0) {
+      hostAssembleMaxSize = config.tuning.hostAssembleMaxSize;
+      hostSpanToChainOffset.resize(numSpans);
+    }
+#endif
   }
 
   virtual ~CudaNumericCtx() override {}
@@ -596,6 +610,15 @@ struct CudaNumericCtx : NumericCtx<T> {
     // the offsets are set on the device, by the first `assemble` into this lump (if any): copying
     // the array of all the spans from the host for every lump is quadratic in the problem size
     pendingTargetLump = targetLump;
+#ifdef BASPACHO_USE_ROCM
+    if (hostAssembleMaxSize > 0) {  // the same offsets for the assembles of the host
+      const CoalescedBlockMatrixSkel& skel = sym.skel;
+      for (int64_t i = skel.chainColPtr[targetLump], iEnd = skel.chainColPtr[targetLump + 1];
+           i < iEnd; i++) {
+        hostSpanToChainOffset[skel.chainRowSpan[i]] = skel.chainData[i];
+      }
+    }
+#endif
   }
 
   void setSpanToChainOffset() {
@@ -619,6 +642,22 @@ struct CudaNumericCtx : NumericCtx<T> {
                         int64_t srcColDataOffset, int64_t srcRectWidth, int64_t numBlockRows,
                         int64_t numBlockCols) override {
     auto timer = sym.asmblStat.instance<CudaSyncOps>(sizeof(T), numBlockRows, numBlockCols);
+#ifdef BASPACHO_USE_ROCM
+    if (hostAssembleMaxSize > 0) {
+      // a small product is subtracted by the host, in place (device memory of the host)
+      const CoalescedBlockMatrixSkel& skel = sym.skel;
+      const int64_t* chainRowsTillEnd = skel.chainRowsTillEnd.data() + srcColDataOffset;
+      int64_t numRows = chainRowsTillEnd[numBlockRows - 1] - rectRowBegin;
+      if (numRows * srcRectWidth <= hostAssembleMaxSize) {
+        cuCHECK(cudaStreamSynchronize(0));
+        assembleBlockRows(0, numBlockRows, numBlockCols, rectRowBegin, srcRectWidth, dstStride,
+                          chainRowsTillEnd, skel.chainRowSpan.data() + srcColDataOffset,
+                          hostSpanToChainOffset.data(), skel.spanOffsetInLump.data(),
+                          (const T*)devTempBuffer.ptr, data);
+        return;
+      }
+    }
+#endif
     setSpanToChainOffset();
     const int64_t* pChainRowsTillEnd = sym.devChainRowsTillEnd.ptr + srcColDataOffset;
     const int64_t* pToSpan = sym.devChainRowSpan.ptr + srcColDataOffset;
@@ -638,6 +677,12 @@ struct CudaNumericCtx : NumericCtx<T> {
   DevMirror<uint8_t> devLumpStatus;
   int64_t pendingTargetLump = -1;  // set by prepareAssemble
   bool setAside = false;           // see setAsideFailedLumps
+#ifdef BASPACHO_USE_ROCM
+  // with device memory which the host accesses: the products up to this size are assembled by
+  // the host, with these offsets (see RocmDenseTuning::hostAssembleMaxSize)
+  int64_t hostAssembleMaxSize = 0;
+  std::vector<int64_t> hostSpanToChainOffset;
+#endif
 
   const CudaSymbolicCtx& sym;
 };
@@ -649,6 +694,10 @@ void CudaNumericCtx<double>::potrf(int64_t n, double* data, int64_t offA) {
     sym.potrfBiggestN = max(sym.potrfBiggestN, n);
   }
 
+#ifdef BASPACHO_USE_ROCM
+  // (a block which is not positive definite is filled with NaN there)
+  sym.rocmDense.potrf(n, data + offA, n);
+#else
   int workspaceSize;
   cusolverCHECK(cusolverDnDpotrf_bufferSize(sym.cusolverDnH, CUBLAS_FILL_MODE_UPPER, n, data + offA,
                                             n, &workspaceSize));
@@ -656,14 +705,9 @@ void CudaNumericCtx<double>::potrf(int64_t n, double* data, int64_t offA) {
   devTempBuffer.resizeToAtLeast(workspaceSize);
   devPotrfSingIndex.resizeToAtLeast(1);
 
+  // not positive definite: cuSOLVER leaves NaN in the block (CudaFactor.NotPositiveDefinite)
   cusolverCHECK(cusolverDnDpotrf(sym.cusolverDnH, CUBLAS_FILL_MODE_UPPER, n, data + offA, n,
                                  devTempBuffer.ptr, workspaceSize, devPotrfSingIndex.ptr));
-  // not positive definite: cuSOLVER leaves NaN in the block (CudaFactor.NotPositiveDefinite)
-#ifdef BASPACHO_USE_ROCM
-  int wgs = 32;
-  int numGroups = (n + wgs - 1) / wgs;
-  markFailedPotrf_kernel<double>
-      <<<numGroups, wgs>>>(devPotrfSingIndex.ptr, data + offA, n, Plain{});
 #endif
 }
 
@@ -674,6 +718,10 @@ void CudaNumericCtx<float>::potrf(int64_t n, float* data, int64_t offA) {
     sym.potrfBiggestN = max(sym.potrfBiggestN, n);
   }
 
+#ifdef BASPACHO_USE_ROCM
+  // (a block which is not positive definite is filled with NaN there)
+  sym.rocmDense.potrf(n, data + offA, n);
+#else
   int workspaceSize;
   cusolverCHECK(cusolverDnSpotrf_bufferSize(sym.cusolverDnH, CUBLAS_FILL_MODE_UPPER, n, data + offA,
                                             n, &workspaceSize));
@@ -681,13 +729,9 @@ void CudaNumericCtx<float>::potrf(int64_t n, float* data, int64_t offA) {
   devTempBuffer.resizeToAtLeast(workspaceSize);
   devPotrfSingIndex.resizeToAtLeast(1);
 
+  // not positive definite: cuSOLVER leaves NaN in the block (CudaFactor.NotPositiveDefinite)
   cusolverCHECK(cusolverDnSpotrf(sym.cusolverDnH, CUBLAS_FILL_MODE_UPPER, n, data + offA, n,
                                  devTempBuffer.ptr, workspaceSize, devPotrfSingIndex.ptr));
-  // not positive definite: cuSOLVER leaves NaN in the block (CudaFactor.NotPositiveDefinite)
-#ifdef BASPACHO_USE_ROCM
-  int wgs = 32;
-  int numGroups = (n + wgs - 1) / wgs;
-  markFailedPotrf_kernel<float><<<numGroups, wgs>>>(devPotrfSingIndex.ptr, data + offA, n, Plain{});
 #endif
 }
 
@@ -695,18 +739,26 @@ template <>
 void CudaNumericCtx<double>::trsm(int64_t n, int64_t k, double* data, int64_t offA, int64_t offB) {
   auto timer = sym.trsmStat.instance<CudaSyncOps>(sizeof(double), n, k);
 
+#ifdef BASPACHO_USE_ROCM
+  sym.rocmDense.trsm(n, k, data + offA, n, data + offB, n);
+#else
   double alpha(1.0);
   cublasCHECK(cublasDtrsm(sym.cublasH, CUBLAS_SIDE_LEFT, CUBLAS_FILL_MODE_UPPER, CUBLAS_OP_C,
                           CUBLAS_DIAG_NON_UNIT, n, k, &alpha, data + offA, n, data + offB, n));
+#endif
 }
 
 template <>
 void CudaNumericCtx<float>::trsm(int64_t n, int64_t k, float* data, int64_t offA, int64_t offB) {
   auto timer = sym.trsmStat.instance<CudaSyncOps>(sizeof(float), n, k);
 
+#ifdef BASPACHO_USE_ROCM
+  sym.rocmDense.trsm(n, k, data + offA, n, data + offB, n);
+#else
   float alpha(1.0);
   cublasCHECK(cublasStrsm(sym.cublasH, CUBLAS_SIDE_LEFT, CUBLAS_FILL_MODE_UPPER, CUBLAS_OP_C,
                           CUBLAS_DIAG_NON_UNIT, n, k, &alpha, data + offA, n, data + offB, n));
+#endif
 }
 
 template <>
@@ -715,8 +767,13 @@ void CudaNumericCtx<double>::saveSyrkGemm(int64_t m, int64_t n, int64_t k, const
   auto timer = sym.sygeStat.instance<CudaSyncOps>(sizeof(double), m, n, k);
 
   double alpha(1.0), beta(0.0);
+#ifdef BASPACHO_USE_ROCM
+  sym.rocmDense.gemm(m, n, k, alpha, data + offset, k, data + offset, k, beta, devTempBuffer.ptr,
+                     m);
+#else
   cublasCHECK(cublasDgemm(sym.cublasH, CUBLAS_OP_C, CUBLAS_OP_N, m, n, k, &alpha, data + offset, k,
                           data + offset, k, &beta, devTempBuffer.ptr, m));
+#endif
 
   if (sym.sygeStat.enabled) {  // stats are opt-in
     sym.gemmCalls++;
@@ -729,8 +786,13 @@ void CudaNumericCtx<float>::saveSyrkGemm(int64_t m, int64_t n, int64_t k, const 
   auto timer = sym.sygeStat.instance<CudaSyncOps>(sizeof(float), m, n, k);
 
   float alpha(1.0), beta(0.0);
+#ifdef BASPACHO_USE_ROCM
+  sym.rocmDense.gemm(m, n, k, alpha, data + offset, k, data + offset, k, beta, devTempBuffer.ptr,
+                     m);
+#else
   cublasCHECK(cublasSgemm(sym.cublasH, CUBLAS_OP_C, CUBLAS_OP_N, m, n, k, &alpha, data + offset, k,
                           data + offset, k, &beta, devTempBuffer.ptr, m));
+#endif
 
   if (sym.sygeStat.enabled) {  // stats are opt-in
     sym.gemmCalls++;
@@ -1014,8 +1076,9 @@ void CudaNumericCtx<vector<float*>>::saveSyrkGemm(int64_t m, int64_t n, int64_t 
 
 // SolveCtx helpers
 template <typename T>
-__device__ static inline void stridedTransAdd(T* dst, int64_t dstStride, const T* src,
-                                              int64_t srcStride, int64_t rSize, int64_t cSize) {
+__host__ __device__ static inline void stridedTransAdd(T* dst, int64_t dstStride, const T* src,
+                                                       int64_t srcStride, int64_t rSize,
+                                                       int64_t cSize) {
   for (uint j = 0; j < rSize; j++) {
     T* pDst = dst + j;
     for (uint i = 0; i < cSize; i++) {
@@ -1027,8 +1090,9 @@ __device__ static inline void stridedTransAdd(T* dst, int64_t dstStride, const T
 }
 
 template <typename T>
-__device__ static inline void stridedTransSet(T* dst, int64_t dstStride, const T* src,
-                                              int64_t srcStride, int64_t rSize, int64_t cSize) {
+__host__ __device__ static inline void stridedTransSet(T* dst, int64_t dstStride, const T* src,
+                                                       int64_t srcStride, int64_t rSize,
+                                                       int64_t cSize) {
   for (uint j = 0; j < rSize; j++) {
     T* pDst = dst + j;
     for (uint i = 0; i < cSize; i++) {
@@ -1239,6 +1303,12 @@ template <typename T>
 struct CudaSolveCtx : SolveCtx<T> {
   CudaSolveCtx(const CudaSymbolicCtx& sym, int64_t nRHS) : sym(sym), nRHS(nRHS) {
     devSolveBuf.resizeToAtLeast(sym.skel.order() * nRHS);
+#ifdef BASPACHO_USE_ROCM
+    const RocmDenseConfig& config = sym.rocmDense.config<T>();
+    if (config.hostMemory) {
+      hostAssembleMaxSize = config.tuning.hostAssembleMaxSize;
+    }
+#endif
   }
   virtual ~CudaSolveCtx() override {}
 
@@ -1286,6 +1356,22 @@ struct CudaSolveCtx : SolveCtx<T> {
 
   virtual void assembleVec(int64_t chainColPtr, int64_t numColItems, T* C, int64_t ldc) override {
     auto timer = sym.solveAssVStat.instance<CudaSyncOps>();
+#ifdef BASPACHO_USE_ROCM
+    if (hostAssembles(chainColPtr, numColItems)) {  // by the host, in place
+      const CoalescedBlockMatrixSkel& skel = sym.skel;
+      const int64_t* chainRowsTillEnd = skel.chainRowsTillEnd.data() + chainColPtr;
+      const int64_t* toSpan = skel.chainRowSpan.data() + chainColPtr;
+      const T* A = devSolveBuf.ptr;
+      cuCHECK(cudaStreamSynchronize(0));
+      for (int64_t i = 0; i < numColItems; i++) {
+        int64_t rowOffset = chainRowsTillEnd[i - 1] - chainRowsTillEnd[-1];
+        int64_t spanStart = skel.spanStart[toSpan[i]];
+        int64_t spanSize = skel.spanStart[toSpan[i] + 1] - spanStart;
+        stridedTransAdd(C + spanStart, ldc, A + rowOffset * nRHS, nRHS, spanSize, nRHS);
+      }
+      return;
+    }
+#endif
     int wgs = 32;
     int numGroups = (numColItems + wgs - 1) / wgs;
     assembleVec_kernel<T><<<numGroups, wgs>>>(
@@ -1302,12 +1388,42 @@ struct CudaSolveCtx : SolveCtx<T> {
   virtual void assembleVecT(const T* C, int64_t ldc, int64_t chainColPtr,
                             int64_t numColItems) override {
     auto timer = sym.solveAssVTStat.instance<CudaSyncOps>();
+#ifdef BASPACHO_USE_ROCM
+    if (hostAssembles(chainColPtr, numColItems)) {  // by the host, in place
+      const CoalescedBlockMatrixSkel& skel = sym.skel;
+      const int64_t* chainRowsTillEnd = skel.chainRowsTillEnd.data() + chainColPtr;
+      const int64_t* toSpan = skel.chainRowSpan.data() + chainColPtr;
+      T* A = devSolveBuf.ptr;
+      cuCHECK(cudaStreamSynchronize(0));
+      for (int64_t i = 0; i < numColItems; i++) {
+        int64_t rowOffset = chainRowsTillEnd[i - 1] - chainRowsTillEnd[-1];
+        int64_t spanStart = skel.spanStart[toSpan[i]];
+        int64_t spanSize = skel.spanStart[toSpan[i] + 1] - spanStart;
+        stridedTransSet(A + rowOffset * nRHS, nRHS, C + spanStart, ldc, nRHS, spanSize);
+      }
+      return;
+    }
+#endif
     int wgs = 32;
     int numGroups = (numColItems + wgs - 1) / wgs;
     assembleVecT_kernel<T><<<numGroups, wgs>>>(
         sym.devChainRowsTillEnd.ptr + chainColPtr, sym.devChainRowSpan.ptr + chainColPtr,
         sym.devSpanStart.ptr, C, ldc, nRHS, devSolveBuf.ptr, numColItems, Plain{});
   }
+
+#ifdef BASPACHO_USE_ROCM
+  // with device memory which the host accesses: true if the rows of these chains (times the
+  // right-hand sides) are few enough to be copied by the host
+  bool hostAssembles(int64_t chainColPtr, int64_t numColItems) const {
+    if (hostAssembleMaxSize <= 0 || numColItems <= 0) {
+      return false;
+    }
+    const int64_t* chainRowsTillEnd = sym.skel.chainRowsTillEnd.data() + chainColPtr;
+    return (chainRowsTillEnd[numColItems - 1] - chainRowsTillEnd[-1]) * nRHS <= hostAssembleMaxSize;
+  }
+
+  int64_t hostAssembleMaxSize = 0;
+#endif
 
   const CudaSymbolicCtx& sym;
   int64_t nRHS;
@@ -1336,72 +1452,108 @@ template <>
 void CudaSolveCtx<double>::solveL(const double* data, int64_t offM, int64_t n, double* C,
                                   int64_t offC, int64_t ldc) {
   auto timer = sym.solveLStat.instance<CudaSyncOps>();
+#ifdef BASPACHO_USE_ROCM
+  sym.rocmDense.trsm(n, nRHS, data + offM, n, C + offC, ldc);
+#else
   double alpha(1.0);
   cublasCHECK(cublasDtrsm(sym.cublasH, CUBLAS_SIDE_LEFT, CUBLAS_FILL_MODE_UPPER, CUBLAS_OP_C,
                           CUBLAS_DIAG_NON_UNIT, n, nRHS, &alpha, data + offM, n, C + offC, ldc));
+#endif
 }
 
 template <>
 void CudaSolveCtx<float>::solveL(const float* data, int64_t offM, int64_t n, float* C, int64_t offC,
                                  int64_t ldc) {
   auto timer = sym.solveLStat.instance<CudaSyncOps>();
+#ifdef BASPACHO_USE_ROCM
+  sym.rocmDense.trsm(n, nRHS, data + offM, n, C + offC, ldc);
+#else
   float alpha(1.0);
   cublasCHECK(cublasStrsm(sym.cublasH, CUBLAS_SIDE_LEFT, CUBLAS_FILL_MODE_UPPER, CUBLAS_OP_C,
                           CUBLAS_DIAG_NON_UNIT, n, nRHS, &alpha, data + offM, n, C + offC, ldc));
+#endif
 }
 
 template <>
 void CudaSolveCtx<double>::gemv(const double* data, int64_t offM, int64_t nRows, int64_t nCols,
                                 const double* A, int64_t offA, int64_t lda, double alpha) {
   auto timer = sym.solveGemvStat.instance<CudaSyncOps>();
+#ifdef BASPACHO_USE_ROCM
+  sym.rocmDense.gemm(nRHS, nRows, nCols, alpha, A + offA, lda, data + offM, nCols, double(0.0),
+                     devSolveBuf.ptr, nRHS);
+#else
   double beta(0.0);
   cublasCHECK(cublasDgemm(sym.cublasH, CUBLAS_OP_C, CUBLAS_OP_N, nRHS, nRows, nCols, &alpha,
                           A + offA, lda, data + offM, nCols, &beta, devSolveBuf.ptr, nRHS));
+#endif
 }
 
 template <>
 void CudaSolveCtx<float>::gemv(const float* data, int64_t offM, int64_t nRows, int64_t nCols,
                                const float* A, int64_t offA, int64_t lda, float alpha) {
   auto timer = sym.solveGemvStat.instance<CudaSyncOps>();
+#ifdef BASPACHO_USE_ROCM
+  sym.rocmDense.gemm(nRHS, nRows, nCols, alpha, A + offA, lda, data + offM, nCols, float(0.0),
+                     devSolveBuf.ptr, nRHS);
+#else
   float beta(0.0);
   cublasCHECK(cublasSgemm(sym.cublasH, CUBLAS_OP_C, CUBLAS_OP_N, nRHS, nRows, nCols, &alpha,
                           A + offA, lda, data + offM, nCols, &beta, devSolveBuf.ptr, nRHS));
+#endif
 }
 
 template <>
 void CudaSolveCtx<double>::solveLt(const double* data, int64_t offM, int64_t n, double* C,
                                    int64_t offC, int64_t ldc) {
   auto timer = sym.solveLtStat.instance<CudaSyncOps>();
+#ifdef BASPACHO_USE_ROCM
+  sym.rocmDense.trsmN(n, nRHS, data + offM, n, C + offC, ldc);
+#else
   double alpha(1.0);
   cublasCHECK(cublasDtrsm(sym.cublasH, CUBLAS_SIDE_LEFT, CUBLAS_FILL_MODE_UPPER, CUBLAS_OP_N,
                           CUBLAS_DIAG_NON_UNIT, n, nRHS, &alpha, data + offM, n, C + offC, ldc));
+#endif
 }
 
 template <>
 void CudaSolveCtx<float>::solveLt(const float* data, int64_t offM, int64_t n, float* C,
                                   int64_t offC, int64_t ldc) {
   auto timer = sym.solveLtStat.instance<CudaSyncOps>();
+#ifdef BASPACHO_USE_ROCM
+  sym.rocmDense.trsmN(n, nRHS, data + offM, n, C + offC, ldc);
+#else
   float alpha(1.0);
   cublasCHECK(cublasStrsm(sym.cublasH, CUBLAS_SIDE_LEFT, CUBLAS_FILL_MODE_UPPER, CUBLAS_OP_N,
                           CUBLAS_DIAG_NON_UNIT, n, nRHS, &alpha, data + offM, n, C + offC, ldc));
+#endif
 }
 
 template <>
 void CudaSolveCtx<double>::gemvT(const double* data, int64_t offM, int64_t nRows, int64_t nCols,
                                  double* A, int64_t offA, int64_t lda, double alpha) {
   auto timer = sym.solveGemvTStat.instance<CudaSyncOps>();
+#ifdef BASPACHO_USE_ROCM
+  sym.rocmDense.gemmNT(nCols, nRHS, nRows, alpha, data + offM, nCols,
+                       (const double*)devSolveBuf.ptr, nRHS, double(1.0), A + offA, lda);
+#else
   double beta(1.0);
   cublasCHECK(cublasDgemm(sym.cublasH, CUBLAS_OP_N, CUBLAS_OP_C, nCols, nRHS, nRows, &alpha,
                           data + offM, nCols, devSolveBuf.ptr, nRHS, &beta, A + offA, lda));
+#endif
 }
 
 template <>
 void CudaSolveCtx<float>::gemvT(const float* data, int64_t offM, int64_t nRows, int64_t nCols,
                                 float* A, int64_t offA, int64_t lda, float alpha) {
   auto timer = sym.solveGemvTStat.instance<CudaSyncOps>();
+#ifdef BASPACHO_USE_ROCM
+  sym.rocmDense.gemmNT(nCols, nRHS, nRows, alpha, data + offM, nCols, (const float*)devSolveBuf.ptr,
+                       nRHS, float(1.0), A + offA, lda);
+#else
   float beta(1.0);
   cublasCHECK(cublasSgemm(sym.cublasH, CUBLAS_OP_N, CUBLAS_OP_C, nCols, nRHS, nRows, &alpha,
                           data + offM, nCols, devSolveBuf.ptr, nRHS, &beta, A + offA, lda));
+#endif
 }
 
 // solve context, batched version

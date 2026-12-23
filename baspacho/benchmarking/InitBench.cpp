@@ -230,6 +230,7 @@ struct Opts {
   bool autoElim = true;
   bool verbose = false;
   bool createOnly = false;
+  bool useFloat = false;  // -float: factor and solve in single precision
   vector<string> models;  // -model: estimate the factor time with computation models
   vector<string> modes = {"exact", "fast"};  // -modes: analyses compared by -model
   string cm;        // -cm: computation model of the analysis in factor runs
@@ -284,11 +285,13 @@ static const ComputationModel* namedModel(const string& name) {
   if (name == "cpu-mt") return &ComputationModel::model_OpenBlas_Ryzen7_3700X_16t;
   if (name == "cuda") return &ComputationModel::model_Cuda135_2080Ti;
   if (name == "rocm") return &ComputationModel::model_Rocm102_Radeon8060S;
+  if (name == "rocm-device") return &ComputationModel::model_Rocm102_Radeon8060S_device;
   if (name == "metal") return &ComputationModel::model_Metal_CI_paravirtual;
   if (name == "cpu-legacy") return &ComputationModel::model_OpenBlas_i7_1185g7;
   if (name == "cuda-legacy") return &ComputationModel::model_Cuda117_2080Ti;
   throw runtime_error("unknown model " + name +
-                      " (cpu, cpu-mt, cuda, rocm, metal, cpu-legacy, cuda-legacy, file:path)");
+                      " (cpu, cpu-mt, cuda, rocm, rocm-device, metal, cpu-legacy, "
+                      "cuda-legacy, file:path)");
 }
 
 // for each model: analysis (exact with that model, and fast) and estimated factor time
@@ -352,6 +355,50 @@ static double factorFlops(const CoalescedBlockMatrixSkel& skel) {
 
 static double minOf(const vector<double>& v) { return *min_element(v.begin(), v.end()); }
 
+// factor and solve with scalar type T, o.reps times after a warm-up: the times of each, and the
+// solution of the last in `x`
+template <typename T>
+static void factorSolveReps(Solver& solver, BackendType backend, const Opts& o,
+                            const vector<double>& data, const vector<double>& b, vector<double>& x,
+                            vector<double>& tFactor, vector<double>& tSolve) {
+  bool collect = !o.collect.empty();
+  int64_t order = solver.order();
+  vector<T> xT;
+  for (int r = 0; r < o.reps + 1; r++) {
+    solver.enableStats(collect && r > 0);
+    vector<T> work(data.begin(), data.end());
+    xT.assign(b.begin(), b.end());
+    double tf, ts;
+    if (backend == BackendCuda || backend == BackendRocm) {
+#ifdef BASPACHO_TESTING_DEVICE
+      DevMirror<T> dWork(work), dX(xT);
+      cuCHECK(cudaDeviceSynchronize());
+      auto t0 = hrc::now();
+      solver.factor(dWork.ptr);
+      cuCHECK(cudaDeviceSynchronize());
+      tf = tdelta(hrc::now() - t0).count();
+      t0 = hrc::now();
+      solver.solve(dWork.ptr, dX.ptr, order, 1);
+      cuCHECK(cudaDeviceSynchronize());
+      ts = tdelta(hrc::now() - t0).count();
+      dX.get(xT);
+#endif
+    } else {
+      auto t0 = hrc::now();
+      solver.factor(work.data());
+      tf = tdelta(hrc::now() - t0).count();
+      t0 = hrc::now();
+      solver.solve(work.data(), xT.data(), order, 1);
+      ts = tdelta(hrc::now() - t0).count();
+    }
+    if (r > 0) {  // first is warm-up
+      tFactor.push_back(tf);
+      tSolve.push_back(ts);
+    }
+  }
+  x.assign(xT.begin(), xT.end());
+}
+
 // returns false if the solution is inaccurate (or not finite)
 static bool runBackend(const Problem& p, const Opts& o, BackendType backend, const string& label) {
   Settings settings;
@@ -394,43 +441,15 @@ static bool runBackend(const Problem& p, const Opts& o, BackendType backend, con
   spmv(p, acc, data, xTrue, b);
 
   vector<double> tFactor, tSolve;
-  vector<double> factored;
   bool collect = !o.collect.empty();
   ComputationModelSamples samples;
   if (collect) {
     samples.collectFrom(*solver);
   }
-  for (int r = 0; r < o.reps + 1; r++) {
-    solver->enableStats(collect && r > 0);
-    vector<double> work = data;
-    x = b;
-    double tf, ts;
-    if (backend == BackendCuda || backend == BackendRocm) {
-#ifdef BASPACHO_TESTING_DEVICE
-      DevMirror<double> dWork(work), dX(x);
-      cuCHECK(cudaDeviceSynchronize());
-      auto t0 = hrc::now();
-      solver->factor(dWork.ptr);
-      cuCHECK(cudaDeviceSynchronize());
-      tf = tdelta(hrc::now() - t0).count();
-      t0 = hrc::now();
-      solver->solve(dWork.ptr, dX.ptr, order, 1);
-      cuCHECK(cudaDeviceSynchronize());
-      ts = tdelta(hrc::now() - t0).count();
-      dX.get(x);
-#endif
-    } else {
-      auto t0 = hrc::now();
-      solver->factor(work.data());
-      tf = tdelta(hrc::now() - t0).count();
-      t0 = hrc::now();
-      solver->solve(work.data(), x.data(), order, 1);
-      ts = tdelta(hrc::now() - t0).count();
-    }
-    if (r > 0) {  // first is warm-up
-      tFactor.push_back(tf);
-      tSolve.push_back(ts);
-    }
+  if (o.useFloat) {
+    factorSolveReps<float>(*solver, backend, o, data, b, x, tFactor, tSolve);
+  } else {
+    factorSolveReps<double>(*solver, backend, o, data, b, x, tFactor, tSolve);
   }
   double err = 0, nrm = 0;
   for (int64_t i = 0; i < order; i++) {
@@ -457,7 +476,7 @@ static bool runBackend(const Problem& p, const Opts& o, BackendType backend, con
       (long long)solver->skel().numLumps(), solver->sparseEliminationRanges().size(), relErr,
       (unsigned long long)skelHash(*solver), factorFlops(solver->skel()));
   fflush(stdout);
-  if (!(relErr <= 1e-6)) {  // also NaN
+  if (!(relErr <= (o.useFloat ? 1e-2 : 1e-6))) {  // also NaN
     fprintf(stderr, "ERROR: large relative error %g on %s/%s\n", relErr, p.name.c_str(),
             label.c_str());
     return false;
@@ -474,6 +493,7 @@ static void help() {
        << "  -rocm         also run BackendRocm\n"
        << "  -createOnly   only benchmark solver creation\n"
        << "  -nofast       skip BackendFast\n"
+       << "  -float        factor and solve in single precision (default double)\n"
        << "  -cholmod      also run CHOLMOD (analysis+factor)\n"
        << "  -noGivenElim  for BAL, don't pass the points as a given elimination range\n"
        << "  -noAutoElim   disable automatic detection of sparse elimination ranges\n"
@@ -481,7 +501,8 @@ static void help() {
        << "  -gen spec     synthetic problem (eg. knn3d:20000:8:3, see GenProblem -h)\n"
        << "  -blk f        problem written by GenProblem\n"
        << "  -model list   only analysis, factor time estimated by the computation models in the\n"
-       << "                comma separated list (cpu, cpu-mt, cuda, rocm, metal, cpu-legacy,\n"
+       << "                comma separated list (cpu, cpu-mt, cuda, rocm, rocm-device, metal, "
+          "cpu-legacy,\n"
        << "                cuda-legacy, file:path), exact and fast\n"
        << "  -cm name      computation model of the analysis in factor runs (and its estimate)\n"
        << "  -analysis a   fast, exact or relaxed (default auto)\n"
@@ -534,6 +555,8 @@ static int run(int argc, char* argv[]) {
       o.rocm = true;
     else if (a == "-createOnly") o.createOnly = true;
     else if (a == "-nofast") o.fast = false;
+    else if (a == "-float")
+      o.useFloat = true;
     else if (a == "-cholmod") o.cholmod = true;
     else if (a == "-noGivenElim") o.givenElim = false;
     else if (a == "-noAutoElim") o.autoElim = false;

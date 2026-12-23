@@ -16,6 +16,9 @@
 #include "baspacho/baspacho/ComputationModel.h"
 #include "baspacho/baspacho/DebugMacros.h"
 #include "baspacho/baspacho/EliminationTree.h"
+#ifdef BASPACHO_USE_ROCM
+#include "baspacho/baspacho/RocmOptions.h"
+#endif
 #include "baspacho/baspacho/Utils.h"
 
 namespace BaSpaCho {
@@ -1263,6 +1266,16 @@ BackendType detectBestBackend() {
   return BackendFast;
 }
 
+// true if the ROCm backend has its small dense operations computed by the host (GPUs sharing
+// the memory of the system, see RocmOptions.h): they have no fixed cost of a GPU operation then
+static bool rocmHostOperations() {
+#ifdef BASPACHO_USE_ROCM
+  return rocmDenseConfig(true).hostMemory;
+#else
+  return false;
+#endif
+}
+
 const ComputationModel& defaultComputationModel(BackendType backend, int numThreads) {
   if (backend == BackendAuto) {
     backend = detectBestBackend();
@@ -1274,7 +1287,8 @@ const ComputationModel& defaultComputationModel(BackendType backend, int numThre
     return ComputationModel::model_Cuda135_2080Ti;
   }
   if (backend == BackendRocm) {
-    return ComputationModel::model_Rocm102_Radeon8060S;
+    return rocmHostOperations() ? ComputationModel::model_Rocm102_Radeon8060S
+                                : ComputationModel::model_Rocm102_Radeon8060S_device;
   }
   // the threads change the costs of the BLAS operations (small ones pay for the threading, large
   // ones are cheaper per flop), and a model fitted with one thread does not fit many (and
@@ -1430,7 +1444,10 @@ SolverPtr createSolver(const Settings& settings, const std::vector<int64_t>& par
   AnalysisMode analysis = settings.analysis;
   if (analysis == AnalysisAuto) {
     bool modelOk = !settings.computationModel || settings.computationModel->isNonNegative();
-    analysis = !gpu && modelOk ? AnalysisFast : AnalysisExact;
+    // (ROCm with the small operations on the host: as on the CPU, Fast gives the faster
+    // factorizations, see doc/analysis.md)
+    bool fast = !gpu || (backend == BackendRocm && rocmHostOperations());
+    analysis = fast && modelOk ? AnalysisFast : AnalysisExact;
   }
 
   // computation model of the backend, if not provided

@@ -10,10 +10,28 @@ Unreleased (maurimo/baspacho, November 2026)
 - The tests and benchmarks of the CUDA backend run on the device backend of the build (suites `Cuda*` or
   `Rocm*`, `bench` solvers `3_BaSpaCho_ROCm`..., `InitBench -rocm`); new `CudaSolver`/`RocmSolver` tests of
   the backend through `createSolver`
-- Default computation model `model_Rocm102_Radeon8060S`, fitted on a Radeon 8060S (Strix Halo) in double
-  precision; measurements against the CPU in [doc/analysis.md](doc/analysis.md) (on that chip the CPU with 16
-  threads is faster in double precision)
+- Default computation models fitted on a Radeon 8060S (Strix Halo): `model_Rocm102_Radeon8060S` where the
+  host computes the small operations (see below; `AnalysisAuto` is Fast there), and
+  `model_Rocm102_Radeon8060S_device` for the device alone. Measurements in
+  [doc/analysis.md](doc/analysis.md): over a suite of 39 problems the factorization takes 0.79x the time of
+  the CPU backend with 16 threads in double precision and 0.68x in single (3.4x and 1.8x with the device
+  alone on rocSOLVER/rocBLAS)
 - CI workflow `rocm.yml`: builds with ROCm 6.4, 7.2 and 10.2 for several GPU architectures
+- Dense operations of the factorization selected by size (`RocmDense.h`, sizes in `RocmOptions.h`):
+  - on GPUs which share the memory of the system (integrated, detected at startup:
+    `RocmOptions::hostMemory`) the small Cholesky, triangular solves, products and assembles, of the
+    factorization and of the solve, are computed by the host in place, with its BLAS/LAPACK (Eigen in a
+    build without BLAS), instead of GPU operations with a fixed cost of tens of microseconds each
+  - recursive Cholesky and triangular solve on the GPU for the large blocks, with almost all the work in
+    matrix products (2.5x faster than rocSOLVER's `potrf` at n = 8192 on the Radeon 8060S, where
+    rocSOLVER is no faster than the CPU at any size)
+  - products by hipBLASLt (optional dependency, `-DBASPACHO_USE_HIPBLASLT`) where it is faster than
+    hipBLAS/rocBLAS: in single precision on gfx1151, 6-7 TFlop/s against 2-2.5
+  - `rocmOptions()` and the environment variables `BASPACHO_ROCM_HOST_MEMORY`, `BASPACHO_ROCM_HIPBLASLT`,
+    `BASPACHO_ROCM_TUNING` change the selection; new benchmark `rocm_dense_bench` (each implementation by
+    size; `-tune` finds the host/device crossovers of a machine) and tests `RocmDense.*` (all of them
+    against Eigen)
+- `InitBench -float`: factorization and solve in single precision
 
 ### Metal backend (Apple Silicon GPUs, float)
 - New `BackendMetal`, based on facebookresearch/baspacho#6 by Rob Taylor: sparse elimination, assembly,

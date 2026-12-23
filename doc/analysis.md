@@ -70,14 +70,17 @@ section 3:
   of the other (section 5);
 * `model_Cuda135_2080Ti`, fitted on an RTX 2080 Ti in double precision;
 * `model_Rocm102_Radeon8060S`, fitted on the integrated GPU of a Ryzen AI Max+ ("Strix Halo")
-  with ROCm 10.2, in double precision (section 5);
+  with ROCm 10.2, in double precision, with the small operations computed by the host as the
+  ROCm backend does on the GPUs sharing the memory of the system, and
+  `model_Rocm102_Radeon8060S_device`, of the same device alone (section 5);
 * `model_Metal_CI_paravirtual`, fitted by `MetalComputationModelTest` on the paravirtualized GPU
   of the GitHub macOS runners.
 
 The model is selected with `Settings::computationModel`. When it is unset,
 `defaultComputationModel(backend, numThreads)` is used: the model of the backend, and on the CPU the 16-thread model when `Settings::numThreads`
 is above 4, the single-thread one otherwise (the measured crossover is between 4 and 8 threads,
-section 5).
+section 5). On ROCm it is the first of the two models if the host computes the small operations
+(`RocmOptions::hostMemory`, detected on integrated GPUs), the model of the device alone otherwise.
 
 `model_OpenBlas_i7_1185g7` and `model_Cuda117_2080Ti` are the defaults of the previous versions,
 unconstrained fits with negative coefficients. They are kept to reproduce the previous analysis
@@ -99,7 +102,9 @@ model is only valid on the machine it was fitted on.
    `bench -Z` also writes samples (`stats_<config>.txt`). Each line of the file is one operation:
    `potrf n t`, `trsm n k t`, `syge m n k t` or `asmbl br bc m M t`. The `m` and `M` of an
    `asmbl` line come from the `syge` of the same board. On Metal, the operations are timed by
-   their GPU execution time.
+   their GPU execution time. On ROCm with a GPU sharing the memory of the system, the sizes up
+   to which the host computes the operations (`rocm_dense_bench -tune`, `BASPACHO_ROCM_TUNING`)
+   are to be chosen first: the model is of the operations as computed with them.
 2. **Fit**:
    ```
    build/baspacho/benchmarking/FitModel samples.txt [more.txt ...] -out model.txt
@@ -145,7 +150,9 @@ They are computed in `O(nnz(A) α)` (Gilbert–Ng–Peyton), without building th
 `Settings::analysis` selects one of the analyses below. The default, `AnalysisAuto`, is Fast on
 the CPU backends, and Exact on the GPU backends or when the given model has negative
 coefficients. On CUDA, Fast gives the same factorization times as Exact with a slower analysis
-(section 5); on Metal it has not been validated on hardware.
+(section 5); on Metal it has not been validated on hardware. On ROCm, Auto is Fast where the
+host computes the small operations (integrated GPUs): they have no fixed cost of a GPU
+operation there, and Fast gives the faster factorizations as on the CPU (section 5).
 
 ### Relaxed (`AnalysisRelaxed`)
 Relaxed amalgamation in the style of CHOLMOD, with larger sizes. A child is merged into its parent
@@ -158,7 +165,7 @@ if:
 
 It does not use the model, and it is the fastest analysis.
 
-### Fast (`AnalysisFast`, `AnalysisAuto` on CPU)
+### Fast (`AnalysisFast`, `AnalysisAuto` on CPU and on ROCm with an integrated GPU)
 The merges minimize the factorization time estimated by the model, using the exact cost of
 section 1 (`MergeOptimizer`):
 
@@ -234,39 +241,93 @@ use the default model of the configuration.
   trajectory-like problems (up to 1.21x), where Relaxed is faster (down to 0.68x): the
   model underestimates what merging saves in that regime.
 
-**ROCm, on an integrated GPU.** `model_Rocm102_Radeon8060S` was fitted on a Radeon 8060S (the
-GPU of a Ryzen AI Max+ "Strix Halo", ROCm 10.2, double precision) on the 39 synthetic problems of
-`GenProblem -suite 39`, in two rounds (13 million operations). Its estimate is 0.97x the measured
-factorization time (geometric mean), within [0.8, 1.25] of it on 36 problems of 39. With Exact
-(what Auto selects) it gives the same factorization times as the CUDA model, which was the
-default before it was fitted (1.005x, range [0.94, 1.04]); with Fast 0.97x (no problem slower),
-with an analysis 1.37x slower.
+**ROCm, on an integrated GPU.** Measured on a Radeon 8060S (gfx1151, the GPU of a Ryzen AI Max+
+"Strix Halo", 8 cores and 16 threads), with ROCm 10.2, hipBLASLt 1.5 and OpenBLAS, power profile
+`performance`, on the 39 synthetic problems of `GenProblem -suite 39`. This GPU shares the memory
+of the system, and three facts decide what the backend does on it (`RocmDense.h`, `RocmOptions.h`):
 
-On that machine the GPU does not beat the CPU in double precision: over the suite, the
-factorization takes 2.8x the time of `BackendFast` with 16 threads (geometric mean, range
-[0.93, 11]; the high end are trajectory-like problems, with many small operations), the solve
-2.1x [0.26, 4.8]. The times of the dense operations, in ms (CPU: OpenBLAS with 16 threads, GPU:
-rocSOLVER/rocBLAS, synchronized; trsm with n right-hand sides, gemm n x n x n):
+* every GPU operation has a fixed cost of 11-34 us (the constant terms of
+  `model_Rocm102_Radeon8060S_device`), where the CPU takes microseconds for a small block, and
+  most operations of a sparse factorization are small. The host reads and writes device memory
+  there, so the small operations are computed by the host in place, with its BLAS;
+* the Cholesky of rocSOLVER is far from the rate of the products of the same GPU (1.3 TFlop/s at
+  n = 8192, where the products reach 6-7), and so is the triangular solve of rocBLAS. Large
+  blocks are factored and solved by recursion on two parts of the block, where almost all the
+  work is in products;
+* in single precision the products of hipBLASLt are 3 times faster than the ones of rocBLAS on
+  this GPU. In double precision the GPU computes products at 0.4 TFlop/s, the CPU at 0.75: the
+  host then has all the operations of BLAS, and the GPU the sparse elimination and the large
+  assembles.
 
-| n | potrf CPU | potrf GPU | trsm CPU | trsm GPU | gemm CPU | gemm GPU |
-|---|---|---|---|---|---|---|
-| 64 | 0.024 | 0.122 | 0.009 | 0.208 | 0.016 | 0.025 |
-| 128 | 0.085 | 0.264 | 0.032 | 0.200 | 0.029 | 0.047 |
-| 256 | 0.225 | 0.771 | 0.156 | 0.179 | 0.109 | 0.118 |
-| 512 | 0.416 | 2.889 | 0.501 | 0.640 | 0.448 | 0.823 |
-| 1024 | 1.94 | 8.13 | 2.58 | 3.22 | 3.02 | 5.86 |
-| 2048 | 8.55 | 29.3 | 16.2 | 26.9 | 26.3 | 44.4 |
-| 4096 | 47.8 | 119 | 117 | 193 | 204 | 351 |
+Times of the dense operations in single precision, in ms (host: OpenBLAS, 16 threads; trsm with
+n right-hand sides, products n x n x n; GPU times synchronized):
 
-* every GPU operation has a fixed cost of 14-35 us (the constant terms of the model), where the
-  CPU takes microseconds for a small block;
-* large products run at 350-390 GFlop/s on the GPU against 600-710 on the CPU (8 cores, 16
-  threads): the limit is the double precision rate of the GPU, and it holds at any size. In
-  single precision the GPU gemm reaches 2300 GFlop/s, and is 1.3-2.7x faster than the CPU from
-  n = 256 to 4096;
-* `potrf` (rocSOLVER) is 2.5-7x slower than the CPU from n = 128 to 4096, and far from the rate of
-  gemm on the same GPU (7 GFlop/s at n = 256, 193 at n = 4096). It takes 56% of the factorization
-  time of the suite, 88% of which on blocks of 128 to 511.
+| n | potrf host | rocSOLVER | recursive | recursive, host leaves | trsm host | rocBLAS | recursive | gemm host | rocBLAS | hipBLASLt |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 64 | 0.006 | 0.038 | | | 0.005 | 0.084 | | 0.003 | 0.017 | |
+| 128 | 0.024 | 0.080 | | | 0.016 | 0.049 | | 0.008 | 0.017 | |
+| 256 | 0.072 | 0.22 | | | 0.056 | 0.070 | | 0.043 | 0.036 | 0.022 |
+| 512 | 0.20 | 0.75 | 0.58 | | 0.22 | 0.16 | | 0.18 | 0.12 | 0.085 |
+| 1024 | 0.78 | 2.41 | 1.28 | 0.75 | 1.36 | 0.65 | 0.52 | 1.40 | 0.89 | 0.35 |
+| 2048 | 4.29 | 5.25 | 3.68 | 2.67 | 7.88 | 4.68 | 2.72 | 10.4 | 8.99 | 2.62 |
+| 4096 | 21.8 | 22.0 | 13.0 | 10.6 | 52.2 | 48.2 | 17.4 | 82.6 | 67.1 | 20.2 |
+| 8192 | 143 | 145 | 57.3 | 56.6 | 355 | 552 | 145 | 642 | 570 | 173 |
+
+At n = 8192 the recursive Cholesky runs at 3.2 TFlop/s, the recursive solve at 3.8, the products
+at 6.4, against 1.3, 1.5 and 1.7 on the CPU. In double precision the host is the faster at all
+sizes: Cholesky of n = 4096 in 46 ms against 117 (rocSOLVER) and 83 (recursive), products
+4096 x 4096 x 4096 in 177 ms against 320.
+
+The sizes at which an operation passes from the host to the GPU are in `RocmDenseTuning`, and are
+not part of the computation model: the model estimates the time of an operation whatever
+computes it, and is fitted with these sizes set. `rocm_dense_bench -tune` measures them one
+operation at a time. The defaults are the ones giving the fastest factorizations of the suite,
+which are higher (triangular solves up to 10 times the work, products 3 times): within a
+factorization the GPU is idle between its operations, and slower to start each.
+
+Factorization and solve over the suite (geometric means and ranges, problems factored in more
+than 20 ms), with the defaults (`AnalysisAuto`):
+
+| relative to | | double | single |
+|---|---|---|---|
+| the device alone with rocSOLVER/rocBLAS (the previous version) | factorization | 0.23x [0.06, 0.63] | 0.37x [0.14, 0.81] |
+| | solve | 0.37x [0.13, 0.79] | 0.33x [0.15, 1.06] |
+| `BackendFast`, 16 threads | factorization | 0.79x [0.48, 1.44] | 0.68x [0.50, 1.06] |
+| | solve | 0.86x [0.29, 1.29] | 0.88x [0.35, 1.18] |
+| | analysis | 1.13x | 1.12x |
+
+That previous version takes 3.4x the time of `BackendFast` in double precision [1.2, 14] and
+1.8x in single [0.62, 7.3]: the high end are the problems with many small operations. With the host,
+the problems with large supernodes take half the time of the CPU in single precision (0.51s to
+0.26s, 1.30s to 0.66s). In double precision the BLAS operations are computed by the CPU in both
+backends: the ROCm backend calls them from one thread and has the sparse elimination and the
+large assembles on the GPU, while `BackendFast` uses a model fitted on another CPU; 4 problems of
+37 are more than 5% slower than `BackendFast` (up to 1.44x), 31 faster.
+
+`model_Rocm102_Radeon8060S` was fitted in double precision in two rounds (2.8 to 7.5 million
+operations per type). Its estimate is 1.05x the measured factorization time, within [0.8, 1.25]
+of it on 33 problems of 36; the three others (up to 6x) are dominated by sparse elimination,
+whose estimate is a crude one. In single precision the large operations are 4 to 5 times faster,
+but a model fitted in single precision gives no faster factorizations than this one (0.98x with
+this one, range [0.81, 1.10]), so there is one model. A model fitted on the two precisions
+together was worse than either: it underestimates the large operations in double precision by
+up to 5 times, and with Exact three problems were 1.2 to 1.9x slower.
+
+With this model Fast gives faster factorizations than Exact: 0.91x in double precision (21
+problems of 36 more than 5% faster, none slower) and 0.89x in single, with an analysis 1.05x
+slower. The operations of the host have no fixed cost, as on the CPU, and Auto selects Fast
+there.
+
+`model_Rocm102_Radeon8060S_device` is the model of the same device without the host
+(`BASPACHO_ROCM_HOST_MEMORY=0`), the default where the host cannot access device memory, ie.
+the GPUs with their own memory. It was fitted in double precision (1.4 to 4 million operations
+per type), and its estimate is within [0.8, 1.25] of the measured factorization time on 30
+problems of 39 (the others are dominated by sparse elimination, which it overestimates). Auto
+is Exact with it, as on CUDA. That configuration could only be measured on this GPU, where it
+is not the one to use: in double precision it takes 3.3x the time of `BackendFast` [1.2, 15],
+as the previous version (the recursive Cholesky is 1.4x faster than rocSOLVER at n = 4096 in
+double precision, but most of the time is in the fixed costs of the small operations). On a GPU
+with its own memory, fit a model on it (section 3).
 
 **The model must match the threads.** Factorization time of Fast relative to the previous
 default, with the two CPU models (72 problems):

@@ -34,6 +34,11 @@ add_baspacho_test(CudaFactorCheckedTest CudaFactorCheckedTest.cpp)
 add_baspacho_test(CudaSolverTest CudaSolverTest.cpp)
 endif()
 
+if(BASPACHO_USE_ROCM)
+# the dense operations of the ROCm backend, with each of their implementations
+add_baspacho_test(RocmDenseTest RocmDenseTest.cpp)
+endif()
+
 if(BASPACHO_USE_METAL)
 # Metal tests - float only (Metal lacks double precision support)
 add_baspacho_test(MetalFactorTest MetalFactorTest.cpp)

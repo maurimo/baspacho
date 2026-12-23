@@ -108,6 +108,7 @@ baspacho/
 - `BASPACHO_CUDA_ARCHS`: CUDA architectures ("detect", "torch", or explicit list like "60;70;75")
 - `BASPACHO_USE_ROCM`: Enable ROCm support for AMD GPUs (default: OFF; not together with CUDA)
 - `BASPACHO_ROCM_ARCHS`: ROCm GPU architectures ("detect" or explicit list like "gfx1100;gfx1151")
+- `BASPACHO_USE_HIPBLASLT`: ROCm backend uses hipBLASLt for matrix products if found (default: ON)
 - `BASPACHO_USE_SUITESPARSE_AMD`: Use SuiteSparse AMD instead of Eigen's implementation
 - `BASPACHO_BUILD_TESTS`: Build tests (default: ON)
 - `BASPACHO_BUILD_EXAMPLES`: Build examples/benchmarks (default: ON)
@@ -147,6 +148,17 @@ sources (`MatOpsCuda.cu`, `CudaDefs.h`, `CudaAtomic.cuh`), with `CudaToHip.h` ma
 cuBLAS and cuSOLVER names to HIP, hipBLAS and hipSOLVER. A build has either CUDA or ROCm. Changes
 to those sources must compile with both (ROCm-only code under `#ifdef BASPACHO_USE_ROCM`).
 
+The dense operations of the ROCm factorization and solve (potrf, trsm, gemm of the non-batched
+contexts) are in `RocmDense.h/.cpp` (ROCm only, compiled with HIP), which picks an implementation
+by size: the BLAS of the host in place (Eigen without BLAS) on GPUs whose memory the host can
+access (integrated GPUs, detected at startup), hipSOLVER/hipBLAS, or recursive potrf/trsm with
+the products by hipBLASLt. Small assembles also run on the host there. The sizes are in
+`RocmOptions.h` (`rocmOptions()`, environment `BASPACHO_ROCM_HOST_MEMORY`,
+`BASPACHO_ROCM_HIPBLASLT`, `BASPACHO_ROCM_TUNING`); `rocm_dense_bench` measures each
+implementation by size (`-tune`: finds the host/device crossovers of a machine), and the
+`RocmDense.*` tests run them all (`tests/RocmDenseTest.cpp`). The computation model of the
+backend is fitted with these sizes set: re-fit it if they change.
+
 The tests of the two backends are the same files (`tests/Cuda*Test.cpp`), with suites named after
 the backend of the build (`CudaFactor.*` or `RocmFactor.*`, see `testing/TestingDevice.h`):
 
@@ -164,7 +176,7 @@ Fetched automatically by CMake:
 
 Optional external:
 - CUDA Toolkit (10.2+, architecture >=60 for double atomics)
-- ROCm (HIP compiler, hipBLAS, hipSOLVER; in `ROCM_PATH` or `/opt/rocm`)
+- ROCm (HIP compiler, hipBLAS, hipSOLVER, optionally hipBLASLt; in `ROCM_PATH` or `/opt/rocm`)
 - CHOLMOD (SuiteSparse) - for benchmarking comparisons
 - AMD (SuiteSparse) - alternative reordering algorithm
 

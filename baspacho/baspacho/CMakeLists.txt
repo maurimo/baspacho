@@ -33,8 +33,8 @@ endif()
 
 if(BASPACHO_USE_ROCM)
     # the sources of the CUDA backend, compiled with HIP (see CudaDefs.h)
-    list(APPEND BaSpaCho_sources RocmError.cpp MatOpsCuda.cu)
-    set_source_files_properties(MatOpsCuda.cu PROPERTIES LANGUAGE HIP)
+    list(APPEND BaSpaCho_sources RocmError.cpp MatOpsCuda.cu RocmDense.cpp)
+    set_source_files_properties(MatOpsCuda.cu RocmDense.cpp PROPERTIES LANGUAGE HIP)
 endif()
 
 if(BASPACHO_USE_METAL)
@@ -91,11 +91,16 @@ if(BASPACHO_USE_ROCM)
                           roc::hipblas
                           roc::hipsolver)
     target_compile_options(${BASPACHO_LIBRARY} PRIVATE $<$<COMPILE_LANGUAGE:HIP>:${BASPACHO_HIP_FLAGS}>)
+    set(BASPACHO_ROCM_LIBS hip::amdhip64 roc::hipblas roc::hipsolver)
+    if(hipblaslt_FOUND)
+        target_link_libraries(${BASPACHO_LIBRARY} roc::hipblaslt)
+        list(APPEND BASPACHO_ROCM_LIBS roc::hipblaslt)
+    endif()
     if(UNIX)
         # The ROCm compiler has the directory of the ROCm libraries among its own link
         # directories, and cmake gives no rpath to such "system" directories: what links to
         # BaSpaCho would only run where the ROCm libraries are in the path of the loader.
-        foreach(BASPACHO_ROCM_LIB hip::amdhip64 roc::hipblas roc::hipsolver)
+        foreach(BASPACHO_ROCM_LIB ${BASPACHO_ROCM_LIBS})
             target_link_options(${BASPACHO_LIBRARY} INTERFACE
                                 "-Wl,-rpath,$<TARGET_FILE_DIR:${BASPACHO_ROCM_LIB}>")
         endforeach()

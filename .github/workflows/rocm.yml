@@ -24,7 +24,7 @@ jobs:
   # registered, and runs the CPU tests of that build. Running the device tests
   # (ctest -R Rocm) requires a self-hosted runner with an AMD GPU.
   rocm-build:
-    name: ROCm ${{ matrix.rocm }} build (archs ${{ matrix.archs }})
+    name: ROCm ${{ matrix.rocm }} build (archs ${{ matrix.archs }}, BLAS ${{ matrix.blas }})
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     container: rocm/dev-ubuntu-24.04:${{ matrix.rocm }}
@@ -32,12 +32,17 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # (blas OFF: the operations of the host, on the GPUs which share its memory, are
+          # then the ones of Eigen)
           - rocm: "6.4.4"
             archs: "gfx90a;gfx942;gfx1100;gfx1201"
+            blas: "ON"
           - rocm: "7.2.4"
             archs: "gfx90a;gfx942;gfx1100;gfx1151;gfx1201"
+            blas: "OFF"
           - rocm: "10.2.0-full"
             archs: "gfx942;gfx1100;gfx1151;gfx1201"
+            blas: "ON"
     steps:
       - name: Install dependencies
         run: |
@@ -49,11 +54,17 @@ jobs:
             DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
               hipblas-dev hipsolver-dev rocblas-dev rocsolver-dev
           fi
+          # hipBLASLt is optional (the backend is built without it where it is missing)
+          if [ ! -e /opt/rocm/lib/cmake/hipblaslt ]; then
+            DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+              hipblaslt-dev || echo "::notice title=ROCm ${{ matrix.rocm }}::no hipBLASLt package"
+          fi
       - uses: actions/checkout@v5
       - name: Configure
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBASPACHO_USE_CUBLAS=OFF \
-            -DBASPACHO_USE_ROCM=ON "-DBASPACHO_ROCM_ARCHS=${{ matrix.archs }}"
+            -DBASPACHO_USE_ROCM=ON "-DBASPACHO_ROCM_ARCHS=${{ matrix.archs }}" \
+            -DBASPACHO_USE_BLAS=${{ matrix.blas }}
       - name: Build
         run: cmake --build build -j"$(nproc)"
       - name: Check that the ROCm device tests are registered

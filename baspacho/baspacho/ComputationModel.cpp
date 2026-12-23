@@ -71,18 +71,38 @@ const ComputationModel ComputationModel::model_Cuda135_2080Ti{
     {2.1976113267303551e-05, 0, 1.4158201243639544e-08, 0},
     1.7431282974279957e-10};
 
-// Radeon 8060S (integrated GPU of a Ryzen AI Max+ "Strix Halo"), ROCm 10.2 (rocSOLVER/rocBLAS
-// through hipSOLVER/hipBLAS, double precision), times with the stream synchronized after each
-// operation. Fitted on the 39 synthetic problems of `GenProblem -suite 39`, with the partitions
-// of the Exact, Fast and Relaxed analyses (1.7 to 4.8 million operations per type, two rounds).
-// Every operation has a fixed cost of 14-35us, and potrf is far from the flop rate of gemm
+// The two ROCm models were fitted on a Radeon 8060S (the integrated GPU of a Ryzen AI Max+
+// "Strix Halo", gfx1151) with ROCm 10.2 and hipBLASLt, on the 39 synthetic problems of
+// `GenProblem -suite 39` with the partitions of the Exact, Fast and Relaxed analyses, times with
+// the stream synchronized after each operation.
+//
+// On that device the host computes the small operations in place, with OpenBLAS on the 8 cores
+// of the CPU and the default sizes of RocmDenseTuning (RocmOptions.h), and this model is of the
+// host and the GPU together (2.8 to 7.5 million operations per type, two rounds), in double
+// precision, where the host has all the operations of BLAS (the GPU is slower). In single
+// precision the large operations are of the GPU and 4 to 5 times faster, but a model fitted in
+// single precision gave no faster factorizations than this one (0.98x with this one).
 const ComputationModel ComputationModel::model_Rocm102_Radeon8060S{
-    {1.368592228076981e-05, 2.1227658739851739e-06, 6.2172930841049853e-09, 5.1673539361595135e-13},
-    {3.4819556191426147e-05, 7.7641977020435032e-07, 0, 4.9125598362989607e-08, 0,
-     2.9209917437206327e-12},
-    {2.6448014744925016e-05, 0, 0, 9.4960509360413119e-08, 0, 5.5136166868746577e-12},
-    {3.546020732236166e-05, 3.9651879660163636e-08, 2.0455637934688336e-07, 0},
-    4.2821474147924997e-10};
+    {0, 7.305848527243673e-08, 2.1038042431255863e-09, 2.9934827892977297e-13},
+    {1.3983668661792105e-06, 1.4576640135313093e-08, 4.1283681351429824e-10, 0,
+     6.0667134480594056e-10, 1.289158896763373e-12},
+    {8.9797086625985539e-08, 1.9004490507162489e-08, 1.7448460459361337e-10, 1.0431652426805246e-08,
+     3.1341407217736115e-10, 1.9586663368306797e-12},
+    {2.1544942221512867e-07, 2.5659425427715651e-07, 0, 2.7130596084169635e-09},
+    6.4179586021516101e-10};
+
+// The device alone (BASPACHO_ROCM_HOST_MEMORY=0), as a GPU with its own memory, in double
+// precision (1.4 to 4 million operations per type): every operation has a fixed cost of
+// 11-34us
+const ComputationModel ComputationModel::model_Rocm102_Radeon8060S_device{
+    {1.1308300538296883e-05, 2.3914289835577795e-06, 5.0092775532763941e-09,
+     3.9446601337942007e-13},
+    {3.4361650780149128e-05, 7.6700153075731412e-07, 0, 7.8217496722728974e-08, 0,
+     2.4315944108203127e-12},
+    {2.3308886868251398e-05, 0, 9.024291870912529e-12, 9.682876597634839e-08, 0,
+     4.714229129770719e-12},
+    {3.3971428825766316e-05, 2.2472626467703367e-07, 5.0065346577963717e-08, 0},
+    3.3437112022298161e-10};
 
 // fitted by MetalComputationModelTest (non-negative least squares) on a GitHub macos-15 runner
 // (paravirtualized Apple GPU), without the fixed cost of a command buffer (~0.5ms there, shared by

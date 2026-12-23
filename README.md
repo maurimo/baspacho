@@ -60,8 +60,8 @@ Libraries fetched automatical by build:
 
 Optional libraries:
 * CUDA toolkit (tested with CUDA 10.2/11.7), for NVIDIA GPU support. Disable with `-DBASPACHO_USE_CUBLAS=0`.
-* ROCm (HIP, hipBLAS, hipSOLVER; tested with ROCm 10.2), for AMD GPU support. Enable with
-`-DBASPACHO_USE_ROCM=1` (and `-DBASPACHO_USE_CUBLAS=0`).
+* ROCm (HIP, hipBLAS, hipSOLVER, optionally hipBLASLt; tested with ROCm 10.2), for AMD GPU
+support. Enable with `-DBASPACHO_USE_ROCM=1` (and `-DBASPACHO_USE_CUBLAS=0`).
 * Metal (macOS only), for Apple Silicon GPU support. Enable with `-DBASPACHO_USE_METAL=1`.
 * AMD, from SuiteSparse, can be used instead of Eigen for block reordering algorithm.
 * CHOLMOD, from SuiteSparse, used in benchmark as a reference for performance of sparse solvers.
@@ -133,6 +133,35 @@ rhsGpu.get(rhs);  // copies the solution back
 ```
 The tests and benchmarks of the CUDA backend run on the ROCm backend in a ROCm build (test
 suites `Rocm*`, `ctest --test-dir build -R Rocm`; `bench` solvers `3_BaSpaCho_ROCm`...).
+
+**Dense operations by size, and integrated GPUs.** The Cholesky of a block, the triangular solves
+and the products, of the factorization and of the solve, each use the implementation which is
+the fastest for their size (`RocmDense.h`):
+* on the GPUs which share the memory of the system (eg. the Radeon 8060S of the Ryzen AI Max
+  "Strix Halo"), the host reads and writes device memory: the small operations are computed by the
+  BLAS/LAPACK of the host (by Eigen in a build without BLAS), in place and without copies. A GPU
+  operation has a fixed cost of tens of microseconds, the time of the whole operation on the CPU
+  for the small blocks which are most of a sparse factorization. This is detected when the first
+  solver is created (`RocmOptions::hostMemory`);
+* large blocks are factored on the GPU by a recursive Cholesky, where almost all the work is in
+  matrix products;
+* the products are computed by hipBLASLt (if ROCm has it) where it is faster than hipBLAS: 3x in
+  single precision on the Radeon 8060S, 6-7 TFlop/s.
+
+On that chip (measured over 39 problems) the factorization takes 0.68x the time of the CPU
+backend with 16 threads in single precision and 0.79x in double, where it took 1.8x and 3.4x
+with all the operations on the GPU.
+
+The sizes at which the implementation changes are in `RocmOptions`
+(`baspacho/baspacho/RocmOptions.h`, set with `rocmOptions()` before creating a solver, or with
+the environment variables `BASPACHO_ROCM_HOST_MEMORY`, `BASPACHO_ROCM_HIPBLASLT` and
+`BASPACHO_ROCM_TUNING`). The defaults were measured on a Radeon 8060S: on another machine,
+`build/baspacho/benchmarking/rocm_dense_bench` measures each implementation by size, and
+`rocm_dense_bench -tune` finds the sizes up to which the host is the faster and prints them as a
+value of `BASPACHO_ROCM_TUNING`. These sizes are not part of the computation model (which
+estimates the times of the operations, for the symbolic analysis, whatever computes them): a
+model is fitted after them, with them set. Measurements and the comparison with the CPU are in
+[doc/analysis.md](doc/analysis.md).
 
 ### Metal (Apple Silicon)
 Metal support is available for macOS with Apple Silicon (M1/M2/M3/M4). To enable:

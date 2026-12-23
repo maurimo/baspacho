@@ -232,24 +232,9 @@ struct BlasNumericCtx : CpuBaseNumericCtx<T> {
 
     if (!sym.useThreads) {
       // non-threaded reference implementation:
-      for (int64_t r = 0; r < numBlockRows; r++) {
-        int64_t rBegin = chainRowsTillEnd[r - 1] - rectRowBegin;
-        int64_t rSize = chainRowsTillEnd[r] - rBegin - rectRowBegin;
-        int64_t rParam = pToSpan[r];
-        int64_t rOffset = pSpanToChainOffset[rParam];
-        const T* matRowPtr = matRectPtr + rBegin * srcRectWidth;
-
-        int64_t cEnd = std::min(numBlockCols, r + 1);
-        for (int64_t c = 0; c < cEnd; c++) {
-          int64_t cStart = chainRowsTillEnd[c - 1] - rectRowBegin;
-          int64_t cSize = chainRowsTillEnd[c] - cStart - rectRowBegin;
-          int64_t offset = rOffset + pSpanOffsetInLump[pToSpan[c]];
-
-          T* dst = data + offset;
-          const T* src = matRowPtr + cStart;
-          stridedMatSub(dst, dstStride, src, srcRectWidth, rSize, cSize);
-        }
-      }
+      assembleBlockRows(0, numBlockRows, numBlockCols, rectRowBegin, srcRectWidth, dstStride,
+                        chainRowsTillEnd, pToSpan, pSpanToChainOffset, pSpanOffsetInLump,
+                        matRectPtr, data);
     } else {
       dispenso::TaskSet taskSet(sym.threadPool);
       dispenso::parallel_for(taskSet, dispenso::makeChunkedRange(0L, numBlockRows, 3L),
