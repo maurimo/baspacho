@@ -260,9 +260,10 @@ rocSOLVER/rocBLAS, synchronized; trsm with n right-hand sides, gemm n x n x n):
 
 * every GPU operation has a fixed cost of 14-35 us (the constant terms of the model), where the
   CPU takes microseconds for a small block;
-* large products run at 350-390 GFlop/s on the GPU against 600-670 on the 16 cores: the limit
-  is the double precision rate of the GPU, and it holds at any size. In single precision the GPU
-  gemm reaches 2300 GFlop/s, and is 1.3-2.7x faster than the CPU from n = 256 to 4096;
+* large products run at 350-390 GFlop/s on the GPU against 600-710 on the CPU (8 cores, 16
+  threads): the limit is the double precision rate of the GPU, and it holds at any size. In
+  single precision the GPU gemm reaches 2300 GFlop/s, and is 1.3-2.7x faster than the CPU from
+  n = 256 to 4096;
 * `potrf` (rocSOLVER) is 2.5-7x slower than the CPU from n = 128 to 4096, and far from the rate of
   gemm on the same GPU (7 GFlop/s at n = 256, 193 at n = 4096). It takes 56% of the factorization
   time of the suite, 88% of which on blocks of 128 to 511.
